@@ -102,9 +102,12 @@ jobs:
             mkdir -p "$ASSETS_DIR"
             curl -fsSL "https://github.com/nouoxu/assets/releases/download/v0.1.0/assets-0.1.0.tar.gz" -o "$RUNNER_TEMP/assets.tar.gz"
             python3 -c 'import hashlib, pathlib, sys; h=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); assert h=="64db6da7a008d14fecb2e593a2f959bf74c532034c322e180fb2a66b394a2f3a", h' "$RUNNER_TEMP/assets.tar.gz"
-            tar -xzf "$RUNNER_TEMP/assets.tar.gz" -C "$ASSETS_DIR"
+            python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1], "r:gz").extractall(sys.argv[2])' "$RUNNER_TEMP/assets.tar.gz" "$ASSETS_DIR"
           fi
           echo "XU_ASSETS_DIR=$ASSETS_DIR" >> "$GITHUB_ENV"
+      - name: Install rpmbuild [Linux]
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm
       - name: Build, smoke & package
         run: |
           mkdir -p build dist/staged
@@ -116,8 +119,41 @@ jobs:
           case "${{ matrix.target }}" in
             macos-*) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio" --out-dir dist/staged --archive --macos-app ;;
             windows-*) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio.exe" --out-dir dist/staged --archive --windows-installer ;;
+            linux-*) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio" --out-dir dist/staged --archive --linux-installer --deb --rpm ;;
             *) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio" --out-dir dist/staged --archive ;;
           esac
+      - name: Verify Windows installer silent install & uninstall [Windows]
+        if: runner.os == 'Windows'
+        run: |
+          SETUP_EXE="$(ls dist/staged/Folio-*-${{ matrix.target }}-setup.exe | head -n 1)"
+          INST_POSIX="$RUNNER_TEMP/folio-inst"
+          INST_WIN="$(cygpath -w "$INST_POSIX")"
+          rm -rf "$INST_POSIX"
+          cp "$SETUP_EXE" "$RUNNER_TEMP/folio-setup.exe"
+          XU_SETUP_SKIP_ASSETS=1 MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/folio-setup.exe" --yes --current-user --prefix "$INST_WIN" --no-modify-path --no-shortcuts
+          test -f "$INST_POSIX/folio.exe"
+          "$INST_POSIX/folio.exe" --version
+          MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/folio-setup.exe" --uninstall --yes --prefix "$INST_WIN" --no-modify-path --no-shortcuts
+          test ! -d "$INST_POSIX"
+      - name: Verify Linux native installer, .deb & .rpm [Linux]
+        if: runner.os == 'Linux'
+        run: |
+          DEB="$(ls dist/staged/folio_*_*.deb | head -n 1)"
+          RPM="$(ls dist/staged/folio-*.rpm | head -n 1)"
+          SETUP="$(ls dist/staged/Folio-*-${{ matrix.target }}-setup | head -n 1)"
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB" | grep -q "/usr/lib/folio/folio"
+          rpm -qip "$RPM"
+          rpm -qlp "$RPM" | grep -q "/usr/lib/folio/folio"
+          sudo dpkg -i "$DEB"
+          /usr/bin/folio --version
+          sudo dpkg -r folio
+          INST="$RUNNER_TEMP/folio-linux-inst"
+          rm -rf "$INST"
+          XU_SETUP_SKIP_ASSETS=1 "$SETUP" --yes --prefix "$INST" --no-modify-path --no-shortcuts
+          test -f "$INST/folio" && "$INST/folio" --version
+          "$SETUP" --uninstall --yes --prefix "$INST" --no-modify-path --no-shortcuts
+          test ! -d "$INST"
       - uses: actions/upload-artifact@v4
         with:
           name: folio-staged-${{ matrix.target }}
@@ -126,11 +162,76 @@ jobs:
             dist/staged/*.zip
             dist/staged/*.dmg
             dist/staged/*.pkg
+            dist/staged/*.deb
+            dist/staged/*.rpm
             dist/staged/*.exe
+            dist/staged/*-setup
+          if-no-files-found: error
+
+  build-cross:
+    name: Cross-Build & Package (${{ matrix.target }})
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-riscv64
+            out: build/folio-linux-riscv64
+          - target: linux-loongarch64
+            out: build/folio-linux-loongarch64
+          - target: xuos-x64
+            out: build/folio.xex
+          - target: xuos-arm64
+            out: build/folio-arm64.xex
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install rpmbuild
+        if: startsWith(matrix.target, 'linux-')
+        run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Install pinned Xu SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/install_xu_sdk.py --target linux-x64 --dest "${{ runner.temp }}/xu-sdk" --github-env
+      - name: Cross-check, build, verify header & package
+        run: |
+          mkdir -p build dist/staged
+          t="${{ matrix.target }}"
+          out="${{ matrix.out }}"
+          "$XU" check --target="$t" .
+          "$XU" build --target="$t" . -o "$out"
+          python3 - "$t" "$out" <<'PY'
+          import pathlib, sys
+          target, path = sys.argv[1], pathlib.Path(sys.argv[2])
+          magic = path.read_bytes()[:4]
+          assert magic == (b"XEX\x00" if target.startswith("xuos-") else b"\x7fELF"), f"{target}: {magic!r}"
+          PY
+          if [[ "$t" == linux-* ]]; then
+            python3 scripts/package.py --target "$t" --bin "$out" --out-dir dist/staged --archive --linux-installer --deb --rpm
+            dpkg-deb --info dist/staged/folio_*_*.deb
+            rpm -qip dist/staged/folio-*.rpm
+          else
+            python3 scripts/package.py --target "$t" --bin "$out" --out-dir dist/staged --archive
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-staged-${{ matrix.target }}
+          path: |
+            dist/staged/*.tar.gz
+            dist/staged/*.deb
+            dist/staged/*.rpm
+            dist/staged/*-setup
           if-no-files-found: error
 
   publish-release:
-    needs: [meta, build-native]
+    needs: [meta, build-native, build-cross]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

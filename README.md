@@ -1,6 +1,6 @@
 # Folio (归藏)
 
-Pure-Xu cross-platform file explorer with first-class **Tags**, structured **Quick Search**, and a custom search-engine-style **FolioIdx** binary cache store (`index.fidx` + `index.fwal`).
+Minimalist pure-Xu cross-platform file explorer with first-class **Tags**, structured **Quick Search**, full **Drag-and-Drop**, rich **Media Preview & Quick Look**, and a custom search-engine-style **FolioIdx** binary cache store (`index.fidx` + `index.fwal`).
 
 ## Features
 
@@ -12,9 +12,15 @@ Pure-Xu cross-platform file explorer with first-class **Tags**, structured **Qui
   - Bentley–Yao galloping intersection for skewed posting lists + `u64` tag bitmask filtering.
   - Structured DSL: `#tag` / `tag:` / `标签:`, `ext:`, `kind:` / `类型:`, `is:dir|file`, `size:`, `mtime:`, `in:`, globs, `re:`, `-exclude`, `|`, `"phrase"`, `content:`.
   - Background incremental directory scanner with `dir_mtimes` skip cache and `#os/fsnotify` watcher.
-- **First-Class Tags**: custom colors, sidebar single/multi-tag filtering, row pills, inline inspector manager, rename/move and inode-based tag survival.
-- **Shared Assets & Unified System Config**: inherits fonts and unified `system.xun` settings from [`assets`](https://github.com/nouoxu/assets) and launches `assets --settings` directly from the titlebar or `Cmd+,`.
-- **Standalone & XuOS Single-Source**: builds cleanly on macOS, Linux, Windows, and XuOS (`xuos-x64` / `xuos-arm64`) with zero `../xuos` coupling.
+- **Full Internal & External Drag-and-Drop**:
+  - Drag files and folders across list/grid views onto subfolders, sidebar favorites, tags, volumes, breadcrumbs, or tabs.
+  - Supports `Alt` copy modifier, external OS file drop-in, hover highlights, and `Cmd/Ctrl+Z` undo.
+- **Rich Media Preview & `Space` Quick Look**:
+  - Images (`PNG`, `JPEG`, `GIF`, `WebP`, `BMP`, `SVG`), audio waveforms & playback (`WAV`, `MP3`, `FLAC`, `OGG`, `M4A`), video keyframes & timeline (`MP4`, `MOV`, `WebM`, `MKV`, `AVI`), archives (`ZIP`, `TAR`, `TAR.GZ`), PDF metadata, and syntax-highlighted code.
+- **Minimalist Desktop UI & Unified About**:
+  - Clean layout with top-left brand Logo and top-right About modal (`support@ripetap.com`, WeChat Sponsor QR for CN, [Ko-fi](https://ko-fi.com/ripetap) internationally).
+- **Shared Assets & Unified System Config**: inherits fonts and `system.xun` settings from [`assets`](https://github.com/nouoxu/assets) (`xu-assets` on Debian/RPM) and launches `assets --settings` directly from the titlebar or `Cmd+,`.
+- **Cross-Platform Installers**: macOS (`.dmg`/`.pkg`/`-app.tar.gz`), Windows per-user non-admin (`-setup.exe`/`.zip`), Linux (`.deb`, `.rpm`, single-file zero-root `-setup`, `.tar.gz` across `x64`/`arm64`/`riscv64`/`loongarch64`), and XUOS (`.xex`).
 
 ## Build & Verify
 

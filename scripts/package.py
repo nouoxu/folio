@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,13 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+
+LINUX_ARCH_MAP = {
+    "linux-x64": ("amd64", "x86_64"),
+    "linux-arm64": ("arm64", "aarch64"),
+    "linux-riscv64": ("riscv64", "riscv64"),
+    "linux-loongarch64": ("loong64", "loongarch64"),
+}
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -365,6 +374,212 @@ def build_windows_installer(out_dir: Path, target: str, version: str, stage_dir:
     return setup_exe
 
 
+def _write_ar_archive(out_path: Path, members: list[tuple[str, bytes]]) -> None:
+    chunks = [b"!<arch>\n"]
+    for name, data in members:
+        header = f"{name:<16}{0:<12}{0:<6}{0:<6}{0o100644:<8o}{len(data):<10}`\n".encode("ascii")
+        chunks.append(header)
+        chunks.append(data)
+        if len(data) % 2 == 1:
+            chunks.append(b"\n")
+    out_path.write_bytes(b"".join(chunks))
+
+
+def _tar_gz_root_dir(src_dir: Path, skip_top: set[str] | None = None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tf:
+        for p in sorted(src_dir.rglob("*")):
+            rel = p.relative_to(src_dir)
+            if skip_top and rel.parts[0] in skip_top:
+                continue
+            arc = "./" + rel.as_posix()
+            st = p.lstat()
+            ti = tarfile.TarInfo(name=arc)
+            ti.uid = 0
+            ti.gid = 0
+            ti.uname = "root"
+            ti.gname = "root"
+            ti.mtime = 0
+            if p.is_symlink():
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = os.readlink(p)
+                ti.mode = 0o777
+                tf.addfile(ti)
+            elif p.is_dir():
+                ti.type = tarfile.DIRTYPE
+                ti.mode = 0o755
+                tf.addfile(ti)
+            elif p.is_file():
+                data = p.read_bytes()
+                ti.type = tarfile.REGTYPE
+                ti.size = len(data)
+                ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+                tf.addfile(ti, io.BytesIO(data))
+    out = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=out, mtime=0) as gz:
+        gz.write(buf.getvalue())
+    return out.getvalue()
+
+
+def _populate_linux_fhs(stage_dir: Path, pkg_root: Path) -> None:
+    if pkg_root.exists():
+        shutil.rmtree(pkg_root)
+    lib_dir = pkg_root / "usr/lib/folio"
+    usr_bin = pkg_root / "usr/bin"
+    apps_dir = pkg_root / "usr/share/applications"
+    icon_svg_dir = pkg_root / "usr/share/icons/hicolor/scalable/apps"
+    icon_png_dir = pkg_root / "usr/share/icons/hicolor/256x256/apps"
+    doc_dir = pkg_root / "usr/share/doc/folio"
+    for d in (lib_dir, usr_bin, apps_dir, icon_svg_dir, icon_png_dir, doc_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    dst_bin = lib_dir / "folio"
+    shutil.copy2(stage_dir / "folio", dst_bin)
+    dst_bin.chmod(0o755)
+    (usr_bin / "folio").symlink_to("../lib/folio/folio")
+    if (stage_dir / "assets").is_dir():
+        shutil.copytree(stage_dir / "assets", lib_dir / "assets")
+    cfg = ROOT / "config.xun"
+    if cfg.is_file():
+        shutil.copy2(cfg, lib_dir / "config.xun")
+    svg = ROOT / "site/assets/folio_mark.svg"
+    if svg.is_file():
+        shutil.copy2(svg, icon_svg_dir / "org.xulang.folio.svg")
+    png = ROOT / "assets/logo.png"
+    if png.is_file():
+        shutil.copy2(png, icon_png_dir / "org.xulang.folio.png")
+    desktop = (
+        "[Desktop Entry]\nType=Application\nName=Folio\nGenericName=File Explorer\n"
+        "Comment=Pure-Xu File Explorer with Tags, Drag-and-Drop, Quick Look & FolioIdx\n"
+        "Exec=/usr/bin/folio %F\nIcon=org.xulang.folio\nTerminal=false\n"
+        "Categories=System;FileManager;Utility;\n"
+    )
+    (apps_dir / "org.xulang.folio.desktop").write_text(desktop, encoding="utf-8")
+    for doc in ("LICENSE", "README.md", "README.zh-CN.md", "REFERENCES.md"):
+        p = ROOT / doc
+        if p.is_file():
+            shutil.copy2(p, doc_dir / doc)
+
+
+def build_linux_installer(out_dir: Path, target: str, version: str, stage_dir: Path, make_archive: bool) -> Path:
+    xu_bin = find_xu_compiler()
+    env = xu_build_env()
+    setup_bin = (out_dir / f"Folio-{version}-{target}-setup").resolve()
+    with tempfile.TemporaryDirectory(prefix="folio-linux-setup-") as tmp:
+        payload_dir = Path(tmp) / "payload"
+        shutil.copytree(stage_dir, payload_dir, ignore=shutil.ignore_patterns("install-desktop.sh", "folio.desktop"))
+        subprocess.run([
+            xu_bin, "setup", "pack", str((ROOT / "setup.xun").resolve()),
+            "--version", version, "--target", target, "--format", "bin",
+            "--source", str(payload_dir.resolve()),
+            "--icon", str((ROOT / "assets/logo.png").resolve()),
+            "--license", str((ROOT / "LICENSE").resolve()),
+            "--path-dir", "", "--bin", "folio",
+            "-o", str(setup_bin),
+        ], cwd=ROOT, env=env, check=True)
+    setup_bin.chmod(0o755)
+    res = subprocess.run([xu_bin, "setup", "inspect", str(setup_bin), "--verify", "--json"], cwd=ROOT, env=env, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise SystemExit(f"xu setup inspect --verify failed:\n{res.stdout}\n{res.stderr}")
+    if make_archive:
+        write_sha256_entry(out_dir / "SHA256SUMS.txt", setup_bin)
+    print(f"PASS: Created Linux installer {setup_bin.name}")
+    return setup_bin
+
+
+def build_deb(out_dir: Path, target: str, version: str, stage_dir: Path, make_archive: bool) -> Path:
+    deb_arch, _ = LINUX_ARCH_MAP[target]
+    deb_path = out_dir / f"folio_{version}_{deb_arch}.deb"
+    with tempfile.TemporaryDirectory(prefix="folio-deb-") as tmp:
+        pkg_root = Path(tmp) / "pkg"
+        _populate_linux_fhs(stage_dir, pkg_root)
+        total_bytes = sum(p.stat().st_size for p in pkg_root.rglob("*") if p.is_file() and not p.is_symlink())
+        installed_kb = max(1, (total_bytes + 1023) // 1024)
+        debian_dir = pkg_root / "DEBIAN"
+        debian_dir.mkdir(parents=True, exist_ok=True)
+        control = (
+            "Package: folio\n"
+            f"Version: {version}\n"
+            "Section: utils\n"
+            "Priority: optional\n"
+            f"Architecture: {deb_arch}\n"
+            f"Installed-Size: {installed_kb}\n"
+            "Recommends: xu-assets\n"
+            "Maintainer: Xu Language Project <support@ripetap.com>\n"
+            "Homepage: https://folio.xulang.org\n"
+            "Description: Pure-Xu File Explorer with Tags, Quick Look & FolioIdx\n"
+            " Standalone file explorer with tags, structured search DSL, trigram\n"
+            " inverted-index cache (FolioIdx v1), drag-and-drop, and media preview.\n"
+        )
+        (debian_dir / "control").write_text(control, encoding="utf-8")
+        if shutil.which("dpkg-deb"):
+            subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(pkg_root), str(deb_path)], check=True)
+        else:
+            ctrl_tgz = _tar_gz_root_dir(debian_dir)
+            data_tgz = _tar_gz_root_dir(pkg_root, skip_top={"DEBIAN"})
+            _write_ar_archive(deb_path, [
+                ("debian-binary", b"2.0\n"),
+                ("control.tar.gz", ctrl_tgz),
+                ("data.tar.gz", data_tgz),
+            ])
+    if make_archive:
+        write_sha256_entry(out_dir / "SHA256SUMS.txt", deb_path)
+    print(f"PASS: Created Debian package {deb_path.name}")
+    return deb_path
+
+
+def build_rpm(out_dir: Path, target: str, version: str, stage_dir: Path, make_archive: bool) -> Path:
+    if not shutil.which("rpmbuild"):
+        raise SystemExit("rpmbuild not found; install rpm package first")
+    _, rpm_arch = LINUX_ARCH_MAP[target]
+    rpm_path = out_dir / f"folio-{version}-1.{rpm_arch}.rpm"
+    with tempfile.TemporaryDirectory(prefix="folio-rpm-") as tmp:
+        topdir = Path(tmp) / "rpmbuild"
+        for sub in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+            (topdir / sub).mkdir(parents=True, exist_ok=True)
+        pkg_root = topdir / "SOURCES/root"
+        _populate_linux_fhs(stage_dir, pkg_root)
+        file_lines = ["/" + p.relative_to(pkg_root).as_posix() for p in sorted(pkg_root.rglob("*")) if p.is_file() or p.is_symlink()]
+        spec_lines = [
+            "%global debug_package %{nil}",
+            "%define __os_install_post %{nil}",
+            "%define _binaries_in_noarch_packages_terminate_build 0",
+            "AutoReqProv: no",
+            "Name: folio",
+            f"Version: {version}",
+            "Release: 1",
+            "Summary: Pure-Xu File Explorer with Tags, Quick Look & FolioIdx",
+            "License: MIT",
+            "URL: https://folio.xulang.org",
+            "Recommends: xu-assets",
+            "",
+            "%description",
+            "Standalone file explorer with tags, structured search DSL, trigram",
+            "inverted-index cache (FolioIdx v1), drag-and-drop, and media preview.",
+            "",
+            "%install",
+            f"cp -a {pkg_root}/. %{{buildroot}}/",
+            "",
+            "%files",
+            "%dir /usr/lib/folio",
+            "%dir /usr/share/doc/folio",
+            *file_lines,
+        ]
+        spec_path = topdir / "SPECS/folio.spec"
+        spec_path.write_text("\n".join(spec_lines) + "\n", encoding="utf-8")
+        subprocess.run(
+            ["rpmbuild", "--define", f"_topdir {topdir}", "--target", f"{rpm_arch}-linux", "-bb", str(spec_path)],
+            check=True,
+        )
+        built = sorted((topdir / "RPMS").rglob("*.rpm"))
+        if not built:
+            raise SystemExit("rpmbuild produced no .rpm output")
+        shutil.copy2(built[0], rpm_path)
+    if make_archive:
+        write_sha256_entry(out_dir / "SHA256SUMS.txt", rpm_path)
+    print(f"PASS: Created RPM package {rpm_path.name}")
+    return rpm_path
+
+
 def assemble_release(staged_dir: Path, out_dir: Path, tag: str, commit: str, receipt_path: Path | None) -> None:
     version = read_version()
     xu_ver = read_xu_version()
@@ -375,7 +590,7 @@ def assemble_release(staged_dir: Path, out_dir: Path, tag: str, commit: str, rec
     for p in sorted(staged_dir.rglob("*")):
         if not p.is_file() or p.is_symlink():
             continue
-        if p.name.endswith((".tar.gz", ".zip", ".dmg", ".pkg", "-setup.exe")):
+        if p.name.endswith((".tar.gz", ".zip", ".dmg", ".pkg", ".deb", ".rpm", "-setup.exe", "-setup")):
             discovered[p.name] = p
     archive_paths: list[Path] = []
     for name in sorted(discovered):
@@ -391,7 +606,8 @@ def assemble_release(staged_dir: Path, out_dir: Path, tag: str, commit: str, rec
         f"- **Source commit**: `{commit}`",
         f"- **Website**: https://folio.xulang.org",
         f"- **Feedback Email**: `support@ripetap.com`", "",
-        "Shared fonts and system defaults are reused from `assets` (install the Xu App Store first or let `setup.exe` download it automatically without admin rights).", "",
+        "Shared fonts and system defaults are reused from `assets` (install the Xu App Store first, `xu-assets` on Debian/RPM, or let `setup.exe` download it automatically without admin rights).", "",
+        "Linux packages include `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL/openSUSE), single-file zero-root `-setup` installer, and portable `.tar.gz` across `x64`, `arm64`, `riscv64`, and `loongarch64`.", "",
         "| File | SHA-256 |", "| --- | --- |",
     ]
     for p in archive_paths:
@@ -415,6 +631,10 @@ def main() -> int:
     ap.add_argument("--macos-app", action="store_true")
     ap.add_argument("--install-app", type=Path)
     ap.add_argument("--windows-installer", action="store_true")
+    ap.add_argument("--linux-installer", action="store_true")
+    ap.add_argument("--deb", action="store_true")
+    ap.add_argument("--rpm", action="store_true")
+    ap.add_argument("--linux-packages", action="store_true")
     ap.add_argument("--bundle-fonts", action="store_true")
     ap.add_argument("--assemble", action="store_true")
     ap.add_argument("--staged-dir", type=Path)
@@ -437,6 +657,13 @@ def main() -> int:
         build_macos_app(args.out_dir, args.target, version, args.bin, args.archive, args.install_app)
     if args.windows_installer and args.target.startswith("windows-"):
         build_windows_installer(args.out_dir, args.target, version, stage, args.archive)
+    if args.target.startswith("linux-"):
+        if args.linux_installer or args.linux_packages:
+            build_linux_installer(args.out_dir, args.target, version, stage, args.archive)
+        if args.deb or args.linux_packages:
+            build_deb(args.out_dir, args.target, version, stage, args.archive)
+        if args.rpm or args.linux_packages:
+            build_rpm(args.out_dir, args.target, version, stage, args.archive)
     return 0
 
 
