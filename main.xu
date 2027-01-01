@@ -165,6 +165,7 @@ fn run_xuos_mode() int {
     while !st.request_exit {
         $got := 0
         unsafe { got = plat.input_native_poll((($&ibuf[0]) as *raw u8) as u64, 256) }
+        $dirty := st.tick()
         $off := 0
         while off + 16 <= got {
             ek := int(ibuf[off]) | (int(ibuf[off + 1]) << 8)
@@ -172,14 +173,39 @@ fn run_xuos_mode() int {
             ey := int(ibuf[off + 8]) | (int(ibuf[off + 9]) << 8)
             ev := int(ibuf[off + 12]) | (int(ibuf[off + 13]) << 8) | (int(ibuf[off + 14]) << 16) | (int(ibuf[off + 15]) << 24)
             off += 16
-            if ek == 1 { _ := st.handle_pointer_move(ex, ey, ev) }
-            else if ek == 2 { _ := st.handle_pointer_down(ex, ey, 0) }
-            else if ek == 3 { _ := st.handle_pointer_up(ex, ey) }
-            else if ek == 6 { _ := st.handle_key_down(ev & 0xFFFF, (ev >> 16) & 0xFF) }
-            else if ek == 7 { _ := st.handle_wheel(ev) }
-            else if ek == 13 { st.request_exit = true }
+            if ek == 1 {
+                if st.handle_pointer_move(ex, ey, ev & 7) { dirty = true }
+            } else if ek == 2 {
+                btn := ev & 7
+                mods := (ev >> 16) & 0xFF
+                if btn == 2 {
+                    if st.handle_right_click(ex, ey) { dirty = true }
+                } else {
+                    if st.handle_pointer_down(ex, ey, mods) { dirty = true }
+                }
+            } else if ek == 3 {
+                st.drag_mods = (ev >> 16) & 0xFF
+                if st.handle_pointer_up(ex, ey) { dirty = true }
+            } else if ek == 6 {
+                code := ev & 0xFFFF
+                mods := (ev >> 16) & 0xFF
+                if code >= 32 && code <= 126 && (mods & (core.MOD_CMD | core.MOD_CTRL | core.MOD_ALT)) == 0 {
+                    $ch_s := ""
+                    ch_s.push_byte(code)
+                    if st.handle_text_input(&ch_s) { dirty = true }
+                } else if st.handle_key_down(code, mods) {
+                    dirty = true
+                }
+            } else if ek == 7 {
+                if st.handle_wheel(ev) { dirty = true }
+            } else if ek == 10 {
+                st.window_focused = ev != 0
+                dirty = true
+            } else if ek == 13 {
+                st.request_exit = true
+            }
         }
-        if st.needs_full_redraw {
+        if dirty || st.needs_full_redraw {
             app.render_app($&st, $&raster, $&fonts)
             raster.present_rows_native(0, h)
             st.needs_full_redraw = false

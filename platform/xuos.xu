@@ -592,8 +592,9 @@ pub fn try_write_tmp_denied() bool {
 }
 
 pub fn platform_load_bg_image(path &string) BgImage {
-    _ := path
-    << bg_image_empty()
+    if path.len == 0 { << bg_image_empty() }
+    raw := try_read(*path + "", "")
+    << decode_bg_png_bytes(&raw, *path + "")
 }
 
 pub fn platform_pick_folder(start_dir &string, prompt &string) string {

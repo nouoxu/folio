@@ -283,7 +283,12 @@ pub fn app_new(w int, h int, cfg core.FolioConfig, initial_dir string, db_path s
     $eng := idx.search_engine_new(1024)
     eng.max_content_scan_bytes = cfg.max_content_scan_bytes
     $db_mut := db
-    eng.load_from_db_fast($&db_mut)
+    if plat.platform_is_xuos() {
+        _ := idx.scan_root_sync($&db_mut, "/", &cfg.ignore_dirs, 8192, false)
+        eng.load_from_db(&db_mut)
+    } else {
+        eng.load_from_db_fast($&db_mut)
+    }
     favs := plat.platform_favorite_dirs()
     vols := plat.fs_list_volumes()
     start_dir := core.sel_s(initial_dir.len > 0, initial_dir + "", plat.platform_initial_cwd())
