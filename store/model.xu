@@ -1,0 +1,107 @@
+@folio/store
+
+core #folio/core
+
+pub struct IndexedEntry {
+    pub id int
+    pub root_id int
+    pub path string
+    pub parent_dir string
+    pub name string
+    pub name_lower string
+    pub ext string
+    pub kind int
+    pub is_dir bool
+    pub size int
+    pub mtime_ns int
+    pub mode int
+    pub ino int
+    pub gen int
+}
+
+pub struct IndexedRoot {
+    pub id int
+    pub path string
+    pub enabled bool
+    pub last_scan_ms int
+    pub file_count int
+    pub watch bool
+}
+
+pub struct TagDef {
+    pub id int
+    pub name string
+    pub color_rgb int
+    pub sort_order int
+    pub file_count int
+}
+
+pub struct FileTagLink {
+    pub path string
+    pub tag_id int
+    pub ino int
+    pub tagged_ms int
+}
+
+pub struct FrecencyRec {
+    pub path string
+    pub open_count int
+    pub last_open_ms int
+}
+
+pub struct DirMtimeRec {
+    pub dir_path string
+    pub mtime_ns int
+}
+
+pub struct DbStats {
+    pub backend string
+    pub db_path string
+    pub db_bytes int
+    pub total_entries int
+    pub total_dirs int
+    pub total_roots int
+    pub total_tags int
+    pub total_tagged_links int
+    pub last_scan_ms int
+    pub wal_mode bool
+    pub trigram_count int
+    pub wal_ops int
+}
+
+pub struct PersistedTrigrams {
+    pub keys []int
+    pub postings [][]int
+}
+
+pub struct SegmentTrigramPack {
+    pub valid bool
+    pub doc_count int
+    pub name_tri PersistedTrigrams
+    pub path_tri PersistedTrigrams
+}
+
+pub fn empty_persisted_trigrams() PersistedTrigrams {
+    << PersistedTrigrams{keys: []int{}, postings: [][]int{}}
+}
+
+pub fn empty_trigram_pack() SegmentTrigramPack {
+    << SegmentTrigramPack{
+        valid: false,
+        doc_count: 0,
+        name_tri: empty_persisted_trigrams(),
+        path_tri: empty_persisted_trigrams()
+    }
+}
+
+pub fn default_tag_presets() []TagDef {
+    << [
+        TagDef{id: 0, name: "重要", color_rgb: core.TAG_COLOR_RED, sort_order: 1, file_count: 0},
+        TagDef{id: 0, name: "工作", color_rgb: core.TAG_COLOR_ORANGE, sort_order: 2, file_count: 0},
+        TagDef{id: 0, name: "待办", color_rgb: core.TAG_COLOR_AMBER, sort_order: 3, file_count: 0},
+        TagDef{id: 0, name: "已完成", color_rgb: core.TAG_COLOR_GREEN, sort_order: 4, file_count: 0},
+        TagDef{id: 0, name: "代码", color_rgb: core.TAG_COLOR_SKY, sort_order: 5, file_count: 0},
+        TagDef{id: 0, name: "设计", color_rgb: core.TAG_COLOR_VIOLET, sort_order: 6, file_count: 0},
+        TagDef{id: 0, name: "归档", color_rgb: core.TAG_COLOR_SLATE, sort_order: 7, file_count: 0}
+    ]
+}

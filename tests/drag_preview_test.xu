@@ -1,0 +1,134 @@
+@main
+
+app #folio/app
+core #folio/core
+plat #folio/platform
+#archive/zip
+#image
+#image/color
+#image/png
+#media/video
+#media/wav
+#os
+
+struct T {
+    pass int
+    fail int
+}
+
+fn (t $&T) check(ok bool, label string) {
+    if ok {
+        t.pass += 1
+    } else {
+        t.fail += 1
+        eprintln("FAIL: " + label)
+    }
+}
+
+fn main() int {
+    $t := T{pass: 0, fail: 0}
+    base := "/tmp/folio_drag_preview_test"
+    _ := plat.fs_remove_all(&base)
+    _ := plat.fs_mkdir(&(base + "/src_dir"))
+    _ := plat.fs_mkdir(&(base + "/dst_dir"))
+    _ := plat.fs_mkdir(&(base + "/ext_dir"))
+    f1 := base + "/src_dir/alpha.txt"
+    f2 := base + "/src_dir/beta.txt"
+    ext_f := base + "/ext_dir/dropme.txt"
+    _ := plat.fs_create_file(&f1, &"hello alpha")
+    _ := plat.fs_create_file(&f2, &"hello beta")
+    _ := plat.fs_create_file(&ext_f, &"dropped from finder")
+
+    $cfg := core.config_default()
+    $st := app.app_new(1280, 800, cfg, base + "/src_dir", ":memory:")
+    st.reload_view()
+    t.check(st.rows.len == 2, "initial dir has 2 files")
+
+    // 1. Copy transfer & collision-safe naming
+    src_list := [f1 + ""]
+    dst_dir := base + "/dst_dir"
+    n_cp := st.perform_transfer_paths(&src_list, &dst_dir, true)
+    t.check(n_cp == 1, "copy transfer returns 1")
+    t.check(plat.fs_exists(&f1) && plat.fs_exists(&(dst_dir + "/alpha.txt")), "copy leaves source intact and creates dst")
+    n_cp2 := st.perform_transfer_paths(&src_list, &dst_dir, true)
+    t.check(n_cp2 == 1 && plat.fs_exists(&(dst_dir + "/alpha (1).txt")), "collision creates alpha (1).txt")
+
+    // 2. Move transfer + Undo
+    mv_list := [f2 + ""]
+    n_mv := st.perform_transfer_paths(&mv_list, &dst_dir, false)
+    t.check(n_mv == 1 && !plat.fs_exists(&f2) && plat.fs_exists(&(dst_dir + "/beta.txt")), "move removes src and writes dst")
+    t.check(st.undo_last_op(), "undo move succeeds")
+    t.check(plat.fs_exists(&f2) && !plat.fs_exists(&(dst_dir + "/beta.txt")), "undo restores src and removes dst")
+
+    // 3. Multi-file drag-to-tag
+    tid := st.create_new_tag("media", 0x38BDF8)
+    multi := [f1 + "", f2 + ""]
+    nt := st.attach_tag_to_paths(&multi, tid)
+    t.check(nt == 2, "multi-file tag attaches to 2 items")
+    t.check(st.engine.entry_tags(&f1).len >= 1 && st.engine.entry_tags(&f2).len >= 1, "both files tagged in engine")
+
+    // 4. External OS drop import
+    drops := [ext_f + ""]
+    t.check(st.handle_external_os_drop(&drops, 400, 300), "external OS drop returns true")
+    t.check(plat.fs_exists(&(base + "/src_dir/dropme.txt")), "external OS drop copied file into cwd")
+
+    // 5. Grid view hit-testing
+    lay := app.compute_layout(&st)
+    tm := st.cur_tab_mut()
+    tm.view_mode = core.VIEW_GRID
+    t.check(app.hit_test_grid_index(&st, &lay, lay.main_pane.x + 24, lay.main_pane.y + 24) == 0, "grid hit test col 0 row 0 == 0")
+    t.check(app.hit_test_grid_index(&st, &lay, lay.main_pane.x + 160, lay.main_pane.y + 24) == 1, "grid hit test col 1 row 0 == 1")
+
+    // 6. Image preview decode (PNG)
+    $img := image.new_rgba(image.rect(0, 0, 32, 24))
+    for y in 0:24 {
+        for x in 0:32 {
+            img.set_rgba(x, y, color.RGBA{r: x * 8, g: y * 10, b: 200, a: 255})
+        }
+    }
+    png_raw := png.encode_rgba(&img) >>> (err) {
+        eprintln(err.msg())
+        << 1
+    }
+    pimg := app.decode_image_preview_bytes(&png_raw)
+    t.check(pimg.width == 32 && pimg.height == 24 && pimg.orig_w == 32 && pimg.orig_h == 24, "PNG image preview decodes dimensions")
+
+    // 7. Audio preview decode (WAV + 64 waveform bars)
+    tone := wav.synth_tone_pcm16(440.0, 200, 16000, 0.5)
+    wav_bytes := wav.encode_pcm16(16000, 1, &tone)
+    pv_a := app.decode_audio_preview_bytes(&wav_bytes, &"wav", wav_bytes.len)
+    t.check(pv_a.kind == app.PREV_AUDIO && pv_a.sample_rate == 16000 && pv_a.waveform.len == 64 && pv_a.has_pcm, "WAV audio preview decodes metadata, waveform, and PCM")
+
+    // 8. Video preview decode (AVI MJPEG + decoded frame)
+    $frames := [img]
+    dummy_aud := wav.clip_from_pcm16(16000, 1, []i16{})
+    avi_bytes := video.encode_avi_mjpeg(&frames, 10, &dummy_aud, false) >>> (err) {
+        eprintln(err.msg())
+        << 1
+    }
+    pv_v := app.decode_video_preview_bytes(&avi_bytes, &"avi", avi_bytes.len)
+    t.check(pv_v.kind == app.PREV_VIDEO && pv_v.vid_w == 32 && pv_v.vid_h == 24 && pv_v.frames.len >= 1, "AVI video preview decodes dimensions and keyframe")
+
+    // 9. Zip archive preview decode
+    $zw := zip.new_writer()
+    _ := zw.write_file(&"readme.txt", &"hello folio") >>> (err) {
+        eprintln(err.msg())
+        << 1
+    }
+    _ := zw.write_file(&"src/main.xu", &"fn main() int { << 0 }") >>> (err) {
+        eprintln(err.msg())
+        << 1
+    }
+    _ := zw.close() >>> (err) {
+        eprintln(err.msg())
+        << 1
+    }
+    zbytes := zw.bytes()
+    pv_z := app.decode_archive_preview_bytes(&zbytes, &"zip")
+    t.check(pv_z.kind == app.PREV_ARCHIVE && pv_z.archive_count == 2, "ZIP archive preview lists 2 entries")
+
+    _ := plat.fs_remove_all(&base)
+    println("drag_preview_test: pass=" + str(t.pass) + " fail=" + str(t.fail))
+    if t.fail > 0 { << 1 }
+    << 0
+}

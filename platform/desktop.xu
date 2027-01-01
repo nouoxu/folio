@@ -1,0 +1,723 @@
+@folio/platform
+$hosted !wasi
+
+core #folio/core
+#encoding/base64
+#ffi
+#image/png
+#math
+#strings
+#time
+#window
+#window/events
+
+const KEY_FB_SIZE = "folio.platform.fb_size"
+
+pub struct HostDesktopWindow {
+    pub active bool
+    pub wins []window.Window
+    pub rgba []u8
+    pub rgba_valid bool
+    pub last_btns int
+    pub pending_text []string
+    pub pending_drops []string
+    pub drop_hovering bool
+    pub last_title string
+    pub last_focused bool
+    pub last_drag_ok bool
+    pub last_ime_key int
+    pub wheel_acc_x f64
+    pub wheel_acc_y f64
+    pub gpu HostGpuPresenter
+}
+
+pub fn platform_sleep_ms(ms int) {
+    if ms > 0 {
+        time.sleep(ms * time.millisecond()) >>> (err) {
+            _ := err
+            <<
+        }
+    }
+}
+
+pub fn set_fb_size(w int, h int) {
+    cw := core.clamp_i(w, 64, 8192)
+    ch := core.clamp_i(h, 64, 8192)
+    unsafe {
+        p := ffi.process_slot_get(&KEY_FB_SIZE)
+        $dpr := 1
+        if !ffi.is_null(p) {
+            cur_d := (int(p) >> 32) & 0xFF
+            if cur_d == 2 { dpr = 2 }
+        }
+        packed := (dpr << 32) | ((cw & 0xFFFF) << 16) | (ch & 0xFFFF)
+        ffi.process_slot_set(&KEY_FB_SIZE, c_ptr(packed))
+    }
+}
+
+pub fn set_fb_dpr(dpr int) {
+    cd := core.clamp_i(dpr, 1, 2)
+    unsafe {
+        p := ffi.process_slot_get(&KEY_FB_SIZE)
+        $cw := core.DEF_WIN_W
+        $ch := core.DEF_WIN_H
+        if !ffi.is_null(p) {
+            pw := (int(p) >> 16) & 0xFFFF
+            ph := int(p) & 0xFFFF
+            if pw > 0 { cw = pw }
+            if ph > 0 { ch = ph }
+        }
+        packed := (cd << 32) | ((cw & 0xFFFF) << 16) | (ch & 0xFFFF)
+        ffi.process_slot_set(&KEY_FB_SIZE, c_ptr(packed))
+    }
+}
+
+pub fn fb_dpr() int {
+    unsafe {
+        p := ffi.process_slot_get(&KEY_FB_SIZE)
+        if ffi.is_null(p) { << 1 }
+        d := (int(p) >> 32) & 0xFF
+        if d == 2 { << 2 }
+        << 1
+    }
+}
+
+pub fn fb_w() int {
+    unsafe {
+        p := ffi.process_slot_get(&KEY_FB_SIZE)
+        if ffi.is_null(p) { << core.DEF_WIN_W }
+        w := (int(p) >> 16) & 0xFFFF
+        if w <= 0 { << core.DEF_WIN_W }
+        << w
+    }
+}
+
+pub fn fb_h() int {
+    unsafe {
+        p := ffi.process_slot_get(&KEY_FB_SIZE)
+        if ffi.is_null(p) { << core.DEF_WIN_H }
+        h := int(p) & 0xFFFF
+        if h <= 0 { << core.DEF_WIN_H }
+        << h
+    }
+}
+
+pub fn fb_native_query_size(out_w $&int, out_h $&int) bool {
+    _ := out_w
+    _ := out_h
+    << false
+}
+
+pub fn host_clipboard_get() string {
+    live := window.live_count() >>> (err) {
+        _ := err
+        << ""
+    }
+    if live <= 0 { << "" }
+    << window.clipboard_text()
+}
+
+pub fn host_clipboard_set(text &string) bool {
+    live := window.live_count() >>> (err) {
+        _ := err
+        << false
+    }
+    if live <= 0 { << false }
+    _ := window.set_clipboard_text(*text + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn host_desktop_window_empty() HostDesktopWindow {
+    << HostDesktopWindow{
+        active: false,
+        wins: []window.Window{},
+        rgba: []u8{},
+        rgba_valid: false,
+        last_btns: 0,
+        pending_text: []string{},
+        pending_drops: []string{},
+        drop_hovering: false,
+        last_title: "",
+        last_focused: true,
+        last_drag_ok: true,
+        last_ime_key: -1,
+        wheel_acc_x: 0.0,
+        wheel_acc_y: 0.0,
+        gpu: host_gpu_presenter_empty()
+    }
+}
+
+fn hd_win_set_min_size(w &window.Window, mw int, mh int) {
+    _ := w.set_min_size(mw, mh) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_set_hit_test(w &window.Window, ht &window.HitTestMargins) {
+    _ := w.set_hit_test_margins(ht) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_show(w &window.Window) {
+    _ := w.show() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_raise(w &window.Window) {
+    _ := w.raise() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_restore(w &window.Window) {
+    _ := w.restore() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_maximize(w &window.Window) {
+    _ := w.maximize() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_start_text(w &window.Window) {
+    _ := w.start_text_input() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_stop_text(w &window.Window) {
+    _ := w.stop_text_input() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_close(w $&window.Window) {
+    _ := w.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_present(w &window.Window, rgba &[]u8, pw int, ph int) {
+    _ := w.present_rgba(rgba, pw, ph) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn hd_win_pointer_state(w &window.Window) events.PointerState {
+    << w.pointer_state() >>> (err) {
+        _ := err
+        << events.PointerState{x: 0.0, y: 0.0, buttons: 0, modifiers: 0}
+    }
+}
+
+pub fn host_desktop_pixel_size(h &HostDesktopWindow, out_pw $&int, out_ph $&int) bool {
+    if !h.active || h.wins.len == 0 { << false }
+    st := h.wins[0].state() >>> (err) {
+        _ := err
+        << false
+    }
+    $pw := st.pixel_width
+    $ph := st.pixel_height
+    if pw <= 0 || ph <= 0 {
+        pw = st.width
+        ph = st.height
+    }
+    if pw <= 0 || ph <= 0 { << false }
+    *out_pw = core.clamp_i(pw, 320, 8192)
+    *out_ph = core.clamp_i(ph, 200, 8192)
+    << true
+}
+
+pub fn host_desktop_scale(h &HostDesktopWindow) f64 {
+    if !h.active || h.wins.len == 0 { << 1.0 }
+    st := h.wins[0].state() >>> (err) {
+        _ := err
+        << 1.0
+    }
+    if st.width <= 0 || st.height <= 0 || st.pixel_width <= 0 || st.pixel_height <= 0 { << 1.0 }
+    sx := f64(st.pixel_width) / f64(st.width)
+    sy := f64(st.pixel_height) / f64(st.height)
+    sc := (sx + sy) * 0.5
+    if sc < 0.75 { << 1.0 }
+    if sc > 4.0 { << 4.0 }
+    << sc
+}
+
+pub fn host_desktop_pixel_scale(h &HostDesktopWindow) int {
+    sc := host_desktop_scale(h)
+    << core.clamp_i(int(sc + 0.25), 1, 2)
+}
+
+pub fn host_desktop_sync_raster(h &HostDesktopWindow, raster $&SwRaster, out_lw $&int, out_lh $&int) bool {
+    if !h.active || h.wins.len == 0 { << false }
+    st := h.wins[0].state() >>> (err) {
+        _ := err
+        << false
+    }
+    if st.width <= 0 || st.height <= 0 { << false }
+    lw := core.clamp_i(st.width, 320, 8192)
+    lh := core.clamp_i(st.height, 200, 8192)
+    $pw := st.pixel_width
+    $ph := st.pixel_height
+    if pw <= 0 || ph <= 0 {
+        pw = lw
+        ph = lh
+    }
+    pw = core.clamp_i(pw, 320, 8192)
+    ph = core.clamp_i(ph, 200, 8192)
+    *out_lw = lw
+    *out_lh = lh
+    set_fb_size(lw, lh)
+    set_fb_dpr(core.clamp_i(int(((f64(pw) / f64(lw)) + (f64(ph) / f64(lh))) * 0.5 + 0.25), 1, 2))
+    raster.ensure_size_scaled(lw, lh, pw, ph)
+    << true
+}
+
+pub fn host_desktop_open(h $&HostDesktopWindow, title &string, w int, h_px int) bool {
+    host_drop_pre_init()
+    win := window.open_borderless(*title + "", w, h_px, true, true) >>> (err) {
+        println("[FOLIO] Native window open failed: " + err.msg())
+        println("[FOLIO] Run with --headless / --screenshot / --smoke if no display is available.")
+        << false
+    }
+    hd_win_set_min_size(&win, 720, 460)
+    ht := window.HitTestMargins{
+        titlebar_height: 0,
+        resize_border: 6,
+        drag_exclude_right: 0,
+        enabled: xu_target_os() != PLAT_MACOS
+    }
+    hd_win_set_hit_test(&win, &ht)
+    hd_win_show(&win)
+    hd_win_raise(&win)
+    host_native_configure_window(w, h_px)
+    hd_win_start_text(&win)
+    h.wins = [win]
+    h.rgba = []u8{}
+    h.rgba_valid = false
+    h.pending_text = []string{}
+    h.pending_drops = []string{}
+    h.drop_hovering = false
+    h.last_title = *title + ""
+    h.last_focused = true
+    h.last_drag_ok = false
+    h.last_ime_key = -1
+    h.wheel_acc_x = 0.0
+    h.wheel_acc_y = 0.0
+    h.active = true
+    $lw := w
+    $lh := h_px
+    $pw := w
+    $ph := h_px
+    _ := host_desktop_window_size(h, $&lw, $&lh)
+    if !host_desktop_pixel_size(h, $&pw, $&ph) {
+        pw = lw
+        ph = lh
+    }
+    set_fb_size(lw, lh)
+    set_fb_dpr(host_desktop_pixel_scale(h))
+    h.rgba.resize_zero(pw * ph * 4)
+    _ := host_gpu_init($&h.gpu, &h.wins[0])
+    host_drop_attach()
+    << true
+}
+
+pub fn host_desktop_window_size(h &HostDesktopWindow, out_w $&int, out_h $&int) bool {
+    if !h.active || h.wins.len == 0 { << false }
+    st := h.wins[0].state() >>> (err) {
+        _ := err
+        << false
+    }
+    if st.width <= 0 || st.height <= 0 { << false }
+    *out_w = core.clamp_i(st.width, 320, 8192)
+    *out_h = core.clamp_i(st.height, 200, 8192)
+    << true
+}
+
+pub fn host_desktop_set_title(h $&HostDesktopWindow, title &string) {
+    if !h.active || title.len == 0 || *title == h.last_title || h.wins.len == 0 { << }
+    _ := h.wins[0].set_title(*title + "") >>> (err) {
+        _ := err
+        <<
+    }
+    h.last_title = *title + ""
+}
+
+pub fn host_desktop_minimize(h $&HostDesktopWindow) {
+    if !h.active || h.wins.len == 0 { << }
+    _ := h.wins[0].minimize() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+pub fn host_desktop_is_maximized(h &HostDesktopWindow) bool {
+    if !h.active || h.wins.len == 0 { << false }
+    $ov := false
+    if host_native_is_maximized_override($&ov) { << ov }
+    << h.wins[0].is_maximized()
+}
+
+pub fn host_desktop_toggle_maximize(h $&HostDesktopWindow) bool {
+    if !h.active || h.wins.len == 0 { << false }
+    $ov := false
+    if host_native_toggle_maximize_override($&ov) { << ov }
+    if h.wins[0].is_maximized() {
+        hd_win_restore(&h.wins[0])
+        << false
+    }
+    hd_win_maximize(&h.wins[0])
+    << true
+}
+
+pub fn host_desktop_set_always_on_top(h $&HostDesktopWindow, on bool) bool {
+    if !h.active || h.wins.len == 0 { << false }
+    << host_native_set_always_on_top(on)
+}
+
+pub fn host_desktop_set_titlebar_drag(h $&HostDesktopWindow, allow_drag bool) {
+    // Window dragging is handled via begin_drag() on pointer-down so active
+    // titlebar/tabbar clicks never race with WM_NCHITTEST/HTCAPTION.
+    h.last_drag_ok = allow_drag
+}
+
+pub fn host_desktop_begin_window_drag(h $&HostDesktopWindow) {
+    if !h.active || h.wins.len == 0 { << }
+    _ := h.wins[0].begin_drag() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+pub fn host_desktop_set_ime_rect(h $&HostDesktopWindow, x int, y int, w int, h_px int) {
+    if !h.active || h.wins.len == 0 { << }
+    cw := core.max_i(2, w)
+    ch := core.max_i(12, h_px)
+    key := (x & 0x3FFF) | ((y & 0x3FFF) << 14) | ((ch & 0xFF) << 28)
+    if key == h.last_ime_key { << }
+    h.last_ime_key = key
+    _ := h.wins[0].text_input_area(x, y, cw, ch, 0) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+pub fn host_desktop_set_cursor(h $&HostDesktopWindow, shape int) {
+    if !h.active { << }
+    $cur_id := window.CURSOR_ARROW
+    if shape == core.CUR_TEXT { cur_id = window.CURSOR_IBEAM }
+    else if shape == core.CUR_POINTER { cur_id = window.CURSOR_HAND }
+    else if shape == core.CUR_EW_RESIZE { cur_id = window.CURSOR_RESIZE_EW }
+    else if shape == core.CUR_NS_RESIZE { cur_id = window.CURSOR_RESIZE_NS }
+    _ := window.set_cursor(cur_id) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+pub fn host_desktop_close(h $&HostDesktopWindow) {
+    h.active = false
+    host_drop_detach()
+    host_gpu_close($&h.gpu)
+    if h.wins.len > 0 {
+        w := $&h.wins[0]
+        hd_win_stop_text(w)
+        hd_win_close(w)
+    }
+    h.wins = []window.Window{}
+    h.rgba = []u8{}
+    h.rgba_valid = false
+    h.pending_text = []string{}
+    h.pending_drops = []string{}
+    h.drop_hovering = false
+}
+
+pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y0 int, src_y1 int) {
+    if !h.active || h.wins.len == 0 { << }
+    out_w := raster.width
+    out_h := raster.height
+    if out_w <= 0 || out_h <= 0 { << }
+    need := out_w * out_h * 4
+    $need_full := !h.rgba_valid
+    if h.rgba.len != need {
+        h.rgba.resize_zero(need)
+        need_full = true
+    }
+    $sy0 := 0
+    $sy1 := out_h
+    if !need_full {
+        sy0 = core.clamp_i(src_y0, 0, out_h)
+        sy1 = core.clamp_i(src_y1, 0, out_h)
+        if sy0 >= sy1 {
+            if !host_gpu_present_rgba($&h.gpu, &h.rgba, out_w, out_h) {
+                hd_win_present(&h.wins[0], &h.rgba, out_w, out_h)
+            }
+            <<
+        }
+    }
+    base := raster.pix_ptr()
+    unsafe {
+        dst_u := usize(*((&h.rgba) as *raw u64))
+        if dst_u == usize(0) { << }
+        src_u := base as usize
+        $sy := sy0
+        while sy < sy1 {
+            $sp := src_u + usize(sy * out_w * 4)
+            $dp := dst_u + usize(sy * out_w * 4)
+            end_sp := sp + usize(out_w * 4)
+            while sp < end_sp {
+                px := *(sp as *raw u32)
+                *(dp as *raw u32) = u32(0xFF000000) | ((px & u32(0x00FF0000)) >> u32(16)) | (px & u32(0x0000FF00)) | ((px & u32(0x000000FF)) << u32(16))
+                sp += usize(4)
+                dp += usize(4)
+            }
+            sy += 1
+        }
+        h.rgba_valid = true
+    }
+    if !host_gpu_present_rgba($&h.gpu, &h.rgba, out_w, out_h) {
+        hd_win_present(&h.wins[0], &h.rgba, out_w, out_h)
+    }
+}
+
+pub fn host_desktop_present(h $&HostDesktopWindow, raster $&SwRaster) {
+    host_desktop_present_rows(h, raster, 0, raster.height)
+}
+
+pub fn host_desktop_encode_png_bytes(raster $&SwRaster) string {
+    sw := raster.width
+    sh := raster.height
+    if sw <= 0 || sh <= 0 { << "" }
+    base := raster.pix_ptr()
+    total := sw * sh
+    sp := " "
+    $rgba := strings.repeat(&sp, total * 4)
+    unsafe {
+        dp_base := usize(*((($&rgba) as *raw u64)))
+        src_u := base as usize
+        $sp_u := src_u
+        $dp_u := dp_base
+        end_sp := src_u + usize(total * 4)
+        while sp_u < end_sp {
+            px := *(sp_u as *raw u32)
+            *(dp_u as *raw u32) = u32(0xFF000000) | ((px & u32(0x00FF0000)) >> u32(16)) | (px & u32(0x0000FF00)) | ((px & u32(0x000000FF)) << u32(16))
+            sp_u += usize(4)
+            dp_u += usize(4)
+        }
+    }
+    << png.encode_rgba_bytes(&rgba, sw, sh) >>> (err) {
+        println("[FOLIO] PNG encode failed: " + err.msg())
+        << ""
+    }
+}
+
+pub fn host_desktop_encode_png_base64(raster $&SwRaster) string {
+    png_bytes := host_desktop_encode_png_bytes(raster)
+    if png_bytes.len == 0 { << "" }
+    << base64.encode_to_string(png_bytes)
+}
+
+pub fn host_desktop_save_png(raster $&SwRaster, path &string) bool {
+    png_bytes := host_desktop_encode_png_bytes(raster)
+    if png_bytes.len == 0 { << false }
+    << atomic_write_file(*path + "", png_bytes)
+}
+
+fn hd_push_i32_le(out $&string, v int) {
+    out.push_byte(v & 255)
+    out.push_byte((v >> 8) & 255)
+    out.push_byte((v >> 16) & 255)
+    out.push_byte((v >> 24) & 255)
+}
+
+fn hd_push_ev(out $&string, kind int, x int, y int, val int) {
+    hd_push_i32_le(out, kind)
+    hd_push_i32_le(out, x)
+    hd_push_i32_le(out, y)
+    hd_push_i32_le(out, val)
+}
+
+fn hd_map_mods(m int) int {
+    $r := 0
+    if (m & events.MOD_SHIFT) != 0 { r = r | core.MOD_SHIFT }
+    if (m & events.MOD_CTRL) != 0 { r = r | core.MOD_CTRL }
+    if (m & events.MOD_ALT) != 0 { r = r | core.MOD_ALT }
+    if (m & events.MOD_META) != 0 {
+        if xu_target_os() == PLAT_MACOS { r = r | core.MOD_CMD }
+        else { r = r | core.MOD_CTRL }
+    }
+    << r
+}
+
+fn hd_map_button(btn int) int {
+    if btn == events.BUTTON_LEFT { << 1 }
+    if btn == events.BUTTON_RIGHT { << 2 }
+    if btn == events.BUTTON_MIDDLE { << 4 }
+    << 0
+}
+
+fn hd_map_special_key(pk int) int {
+    if pk == events.KEY_ENTER { << 13 }
+    if pk == events.KEY_ESCAPE { << 27 }
+    if pk == events.KEY_BACKSPACE { << 8 }
+    if pk == events.KEY_TAB { << 9 }
+    if pk == events.KEY_UP { << core.KEY_UP }
+    if pk == events.KEY_DOWN { << core.KEY_DOWN }
+    if pk == events.KEY_LEFT { << core.KEY_LEFT }
+    if pk == events.KEY_RIGHT { << core.KEY_RIGHT }
+    if pk == events.KEY_HOME { << core.KEY_HOME }
+    if pk == events.KEY_END { << core.KEY_END }
+    if pk == events.KEY_PAGE_UP { << core.KEY_PGUP }
+    if pk == events.KEY_PAGE_DOWN { << core.KEY_PGDN }
+    if pk == events.KEY_DELETE { << core.KEY_DEL }
+    if pk == events.KEY_F1 { << core.KEY_F1 }
+    if pk == events.KEY_F3 { << core.KEY_F3 }
+    if pk == events.KEY_F5 { << core.KEY_F5 }
+    if pk == events.KEY_F12 { << core.KEY_F12 }
+    << 0
+}
+
+fn hd_map_shortcut_ascii(pk int) int {
+    if pk >= events.KEY_A && pk <= events.KEY_Z { << 97 + (pk - events.KEY_A) }
+    if pk >= events.KEY_1 && pk <= events.KEY_9 { << 49 + (pk - events.KEY_1) }
+    if pk == events.KEY_0 { << 48 }
+    if pk == events.KEY_MINUS { << 45 }
+    if pk == events.KEY_EQUALS { << 61 }
+    if pk == events.KEY_SLASH { << 47 }
+    if pk == events.KEY_BACKSLASH { << 92 }
+    if pk == events.KEY_COMMA { << 44 }
+    if pk == events.KEY_PERIOD { << 46 }
+    if pk == events.KEY_LEFT_BRACKET { << 91 }
+    if pk == events.KEY_RIGHT_BRACKET { << 93 }
+    << 0
+}
+
+fn hd_sanitize_text_input(raw &string) string {
+    $out := ""
+    $pos := 0
+    while pos < raw.len {
+        $step := 1
+        cp := core.utf8_decode_at(raw, pos, $&step)
+        if step <= 0 { <- }
+        if !(cp < 32 || cp == 127 || (cp >= 0xF700 && cp <= 0xF8FF)) {
+            out.push_str((*raw)[pos : pos + step])
+        }
+        pos += step
+    }
+    << out
+}
+
+pub fn host_desktop_poll_events(h $&HostDesktopWindow, req_exit $&bool) string {
+    h.pending_text = []string{}
+    h.pending_drops = []string{}
+    if !h.active || h.wins.len == 0 { << "" }
+    _ := window.pump() >>> (err) {
+        _ := err
+        << ""
+    }
+    _ := req_exit
+    $out := ""
+    hov := host_drop_is_hovering()
+    if hov != h.drop_hovering {
+        h.drop_hovering = hov
+        hd_push_ev($&out, 15, 0, 0, core.sel_i(hov, 1, 0))
+    }
+    drops := host_drop_take_paths()
+    if drops.len > 0 {
+        for di in 0:drops.len { h.pending_drops.push(drops[di] + "") }
+        hd_push_ev($&out, 14, 0, 0, h.pending_drops.len)
+    }
+    st := h.wins[0].state() >>> (err) {
+        _ := err
+        << out
+    }
+    cur_w := fb_w()
+    cur_h := fb_h()
+    $lw := st.width
+    $lh := st.height
+    if lw <= 0 { lw = cur_w }
+    if lh <= 0 { lh = cur_h }
+    if st.focused != h.last_focused {
+        h.last_focused = st.focused
+        hd_push_ev($&out, 10, 0, 0, core.sel_i(st.focused, 1, 0))
+    }
+    for _ in 0:events.QUEUE_CAPACITY {
+        ev := h.wins[0].poll() >>> (err) {
+            _ := err
+            <-
+        }
+        if ev.kind == events.EVENT_NONE { <- }
+        if ev.kind == events.EVENT_CLOSE_REQUESTED {
+            hd_push_ev($&out, 13, 0, 0, 0)
+            ->
+        }
+        px := core.clamp_i(int(math.round(ev.x * f64(cur_w) / f64(lw))), 0, cur_w)
+        py := core.clamp_i(int(math.round(ev.y * f64(cur_h) / f64(lh))), 0, cur_h)
+        mods := hd_map_mods(ev.modifiers)
+        if ev.kind == events.EVENT_POINTER_MOVE {
+            hd_push_ev($&out, 1, px, py, (mods << 16) | (ev.buttons & 7))
+        } else if ev.kind == events.EVENT_POINTER_DOWN {
+            bb := hd_map_button(ev.button)
+            hd_push_ev($&out, 2, px, py, (mods << 16) | bb)
+        } else if ev.kind == events.EVENT_POINTER_UP {
+            bb := hd_map_button(ev.button)
+            hd_push_ev($&out, 3, px, py, (mods << 16) | bb)
+        } else if ev.kind == events.EVENT_WHEEL {
+            sc := f64(core.sel_i(xu_target_os() == PLAT_MACOS, 35, 300)) / 100.0
+            h.wheel_acc_y += ev.dy * sc
+            h.wheel_acc_x += ev.dx * sc
+            $sy := int(h.wheel_acc_y)
+            $sx := int(h.wheel_acc_x)
+            h.wheel_acc_y -= f64(sy)
+            h.wheel_acc_x -= f64(sx)
+            sy = core.clamp_i(sy, -24, 24)
+            sx = core.clamp_i(sx, -24, 24)
+            if (mods & core.MOD_SHIFT) != 0 && sy != 0 && sx == 0 {
+                sx = sy
+                sy = 0
+            }
+            if sy != 0 { hd_push_ev($&out, 7, px, py, sy) }
+            if sx != 0 { hd_push_ev($&out, 11, px, py, sx) }
+        } else if ev.kind == events.EVENT_KEY_DOWN {
+            $ch := hd_map_special_key(ev.physical_key)
+            has_cmd := (mods & (core.MOD_CMD | core.MOD_CTRL | core.MOD_ALT)) != 0
+            if ch == 0 && has_cmd {
+                ch = hd_map_shortcut_ascii(ev.physical_key)
+                if ch == 0 && ev.logical_key >= 32 && ev.logical_key < 127 {
+                    ch = ev.logical_key
+                }
+            }
+            if ch != 0 {
+                hd_push_ev($&out, 6, 0, 0, (mods << 16) | (ch & 0xFFFF))
+            }
+        } else if ev.kind == events.EVENT_TEXT_INPUT {
+            ps := hd_win_pointer_state(&h.wins[0])
+            tmods := hd_map_mods(ps.modifiers)
+            clean := hd_sanitize_text_input(&ev.text)
+            if (tmods & (core.MOD_CMD | core.MOD_CTRL)) == 0 && clean.len > 0 {
+                h.pending_text.push(clean)
+                hd_push_ev($&out, 12, 0, 0, h.pending_text.len - 1)
+            }
+        } else if ev.kind == events.EVENT_RESIZED || ev.kind == events.EVENT_PIXEL_SIZE_CHANGED {
+            hd_push_ev($&out, 8, 0, 0, 0)
+        }
+    }
+    << out
+}

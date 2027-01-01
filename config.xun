@@ -1,0 +1,19 @@
+# Folio (归藏) User Configuration
+
+# Built-in themes:
+#   obsidian-dark | paper-light | midnight-jade | tokyo-night | nord | warm-parchment
+theme = "obsidian-dark"
+
+# Typography & Layout
+font_size = 13
+view_mode = "list"        # list | grid
+show_hidden = false
+show_sidebar = true
+show_inspector = true
+locale = ""               # empty = auto-detect
+
+# Persistent Cache & Indexing
+watch_enabled = true
+max_content_scan_bytes = 2097152
+ignore_dirs = ".git,node_modules,target,.venv,__pycache__,.cache"
+# indexed_roots = "/path/one,/path/two"

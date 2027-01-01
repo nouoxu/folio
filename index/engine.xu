@@ -1,0 +1,441 @@
+@folio/index
+
+core #folio/core
+store #folio/store
+#time
+
+pub struct IndexDoc {
+    pub id int
+    pub root_id int
+    pub path string
+    pub path_lower string
+    pub parent_dir string
+    pub name string
+    pub name_lower string
+    pub ext string
+    pub kind int
+    pub is_dir bool
+    pub size int
+    pub mtime_ns int
+    pub mode int
+    pub ino int
+    pub depth int
+    pub open_count int
+    pub last_open_ms int
+    pub tag_ids []int
+    pub tag_mask u64
+    pub deleted bool
+}
+
+pub struct SearchHit {
+    pub doc_id int
+    pub path string
+    pub parent_dir string
+    pub name string
+    pub ext string
+    pub kind int
+    pub is_dir bool
+    pub size int
+    pub mtime_ns int
+    pub mode int
+    pub ino int
+    pub tag_ids []int
+    pub score int
+    pub match_starts []int
+    pub match_lens []int
+    pub path_matched bool
+    pub content_line int
+    pub content_snippet string
+}
+
+pub struct SearchEngine {
+    pub docs []IndexDoc
+    pub active_count int
+    pub tombstones int
+    pub path_buckets []int
+    pub path_next []int
+    pub path_mask int
+    pub name_tri TrigramIndex
+    pub path_tri TrigramIndex
+    pub tags []store.TagDef
+    pub tag_postings [][]int
+    pub max_content_scan_bytes int
+}
+
+pub fn fnv1a_str(s &string) int {
+    $h := 2166136261
+    for i in 0:s.len {
+        h = h ^ ((*s)[i] & 255)
+        h = (h * 16777619) & 0x7FFFFFFF
+    }
+    << h
+}
+
+pub fn search_engine_new(init_cap int) SearchEngine {
+    $bcap := 256
+    while bcap < init_cap * 2 { bcap = bcap * 2 }
+    $buckets := []int{}
+    for _ in 0:bcap { buckets.push(-1) }
+    << SearchEngine{
+        docs: []IndexDoc{},
+        active_count: 0,
+        tombstones: 0,
+        path_buckets: buckets,
+        path_next: []int{},
+        path_mask: bcap - 1,
+        name_tri: trigram_index_new(init_cap * 2),
+        path_tri: trigram_index_new(init_cap * 2),
+        tags: []store.TagDef{},
+        tag_postings: [][]int{},
+        max_content_scan_bytes: 2097152
+    }
+}
+
+fn (e $&SearchEngine) grow_path_table() {
+    new_cap := (e.path_mask + 1) * 2
+    new_mask := new_cap - 1
+    $nb := []int{}
+    for _ in 0:new_cap { nb.push(-1) }
+    for id in 0:e.docs.len {
+        if !e.docs[id].deleted {
+            b := fnv1a_str(&e.docs[id].path) & new_mask
+            e.path_next[id] = nb[b]
+            nb[b] = id
+        } else {
+            e.path_next[id] = -1
+        }
+    }
+    e.path_buckets = nb
+    e.path_mask = new_mask
+}
+
+pub fn (e &SearchEngine) find_doc_id(path &string) int {
+    if e.docs.len == 0 { << -1 }
+    b := fnv1a_str(path) & e.path_mask
+    $cur := e.path_buckets[b]
+    while cur >= 0 {
+        if !e.docs[cur].deleted && e.docs[cur].path == *path {
+            << cur
+        }
+        cur = e.path_next[cur]
+    }
+    << -1
+}
+
+fn (e &SearchEngine) find_tag_slot(tag_id int) int {
+    for i in 0:e.tags.len {
+        if e.tags[i].id == tag_id { << i }
+    }
+    << -1
+}
+
+pub fn (e &SearchEngine) find_tag_id_by_name(name &string) int {
+    low := core.to_lower_ascii(name)
+    for i in 0:e.tags.len {
+        if core.to_lower_ascii(&e.tags[i].name) == low { << e.tags[i].id }
+    }
+    << -1
+}
+
+pub fn (e &SearchEngine) tag_file_count(tag_id int) int {
+    si := e.find_tag_slot(tag_id)
+    if si < 0 { << 0 }
+    << e.tag_postings[si].len
+}
+
+pub fn (e &SearchEngine) entry_tags(path &string) []int {
+    id := e.find_doc_id(path)
+    if id < 0 { << []int{} }
+    $out := []int{}
+    for i in 0:e.docs[id].tag_ids.len { out.push(e.docs[id].tag_ids[i]) }
+    << out
+}
+
+pub fn (e $&SearchEngine) sync_tags_list(tags &[]store.TagDef) {
+    $new_postings := [][]int{}
+    for i in 0:tags.len {
+        old_si := e.find_tag_slot(tags[i].id)
+        if old_si >= 0 {
+            $cp := []int{}
+            for pi in 0:e.tag_postings[old_si].len { cp.push(e.tag_postings[old_si][pi]) }
+            new_postings.push(cp)
+        } else {
+            new_postings.push([]int{})
+        }
+    }
+    e.tags = []store.TagDef{}
+    for i in 0:tags.len {
+        t := tags[i]
+        e.tags.push(store.TagDef{
+            id: t.id, name: t.name + "", color_rgb: t.color_rgb,
+            sort_order: t.sort_order, file_count: new_postings[i].len
+        })
+    }
+    e.tag_postings = new_postings
+}
+
+fn (e $&SearchEngine) update_tag_counts() {
+    for i in 0:e.tags.len {
+        e.tags[i].file_count = e.tag_postings[i].len
+    }
+}
+
+pub fn (e $&SearchEngine) attach_tag(path &string, tag_id int) bool {
+    id := e.find_doc_id(path)
+    si := e.find_tag_slot(tag_id)
+    if id < 0 || si < 0 { << false }
+    for i in 0:e.docs[id].tag_ids.len {
+        if e.docs[id].tag_ids[i] == tag_id { << true }
+    }
+    e.docs[id].tag_ids.push(tag_id)
+    if tag_id >= 1 && tag_id < 64 {
+        e.docs[id].tag_mask = e.docs[id].tag_mask | (u64(1) << u64(tag_id))
+    }
+    insert_sorted_uniq($&e.tag_postings[si], id)
+    e.tags[si].file_count = e.tag_postings[si].len
+    << true
+}
+
+pub fn (e $&SearchEngine) detach_tag(path &string, tag_id int) bool {
+    id := e.find_doc_id(path)
+    si := e.find_tag_slot(tag_id)
+    if id < 0 || si < 0 { << false }
+    $nt := []int{}
+    $removed := false
+    $nmask := u64(0)
+    for i in 0:e.docs[id].tag_ids.len {
+        cur_t := e.docs[id].tag_ids[i]
+        if cur_t == tag_id { removed = true }
+        else {
+            nt.push(cur_t)
+            if cur_t >= 1 && cur_t < 64 { nmask = nmask | (u64(1) << u64(cur_t)) }
+        }
+    }
+    e.docs[id].tag_ids = nt
+    e.docs[id].tag_mask = nmask
+    remove_sorted($&e.tag_postings[si], id)
+    e.tags[si].file_count = e.tag_postings[si].len
+    << removed
+}
+
+pub fn (e $&SearchEngine) upsert_entry(ent &store.IndexedEntry) int {
+    existing := e.find_doc_id(&ent.path)
+    nlow := core.sel_s(ent.name_lower.len > 0, ent.name_lower + "", core.to_lower_ascii(&ent.name))
+    plow := core.to_lower_ascii(&ent.path)
+    if existing >= 0 {
+        old_name := e.docs[existing].name_lower + ""
+        e.docs[existing].root_id = ent.root_id
+        e.docs[existing].parent_dir = ent.parent_dir + ""
+        e.docs[existing].name = ent.name + ""
+        e.docs[existing].name_lower = nlow + ""
+        e.docs[existing].path_lower = plow + ""
+        e.docs[existing].ext = ent.ext + ""
+        e.docs[existing].kind = ent.kind
+        e.docs[existing].is_dir = ent.is_dir
+        e.docs[existing].size = ent.size
+        e.docs[existing].mtime_ns = ent.mtime_ns
+        e.docs[existing].mode = ent.mode
+        e.docs[existing].ino = ent.ino
+        if old_name != nlow {
+            e.name_tri.add_doc(existing, &nlow)
+            par_low := core.to_lower_ascii(&ent.parent_dir)
+            e.path_tri.add_doc(existing, &par_low)
+        }
+        << existing
+    }
+    if (e.docs.len + 1) * 3 >= (e.path_mask + 1) * 2 {
+        e.grow_path_table()
+    }
+    id := e.docs.len
+    e.docs.push(IndexDoc{
+        id: id,
+        root_id: ent.root_id,
+        path: ent.path + "",
+        path_lower: plow,
+        parent_dir: ent.parent_dir + "",
+        name: ent.name + "",
+        name_lower: nlow + "",
+        ext: ent.ext + "",
+        kind: ent.kind,
+        is_dir: ent.is_dir,
+        size: ent.size,
+        mtime_ns: ent.mtime_ns,
+        mode: ent.mode,
+        ino: ent.ino,
+        depth: core.path_depth(&ent.path),
+        open_count: 0,
+        last_open_ms: 0,
+        tag_ids: []int{},
+        tag_mask: u64(0),
+        deleted: false
+    })
+    b := fnv1a_str(&ent.path) & e.path_mask
+    e.path_next.push(e.path_buckets[b])
+    e.path_buckets[b] = id
+    e.active_count += 1
+    e.name_tri.add_doc(id, &nlow)
+    par_low := core.to_lower_ascii(&ent.parent_dir)
+    e.path_tri.add_doc(id, &par_low)
+    << id
+}
+
+pub fn (e $&SearchEngine) remove_path(path &string) bool {
+    id := e.find_doc_id(path)
+    if id < 0 { << false }
+    e.docs[id].deleted = true
+    e.active_count = core.max_i(0, e.active_count - 1)
+    e.tombstones += 1
+    for i in 0:e.docs[id].tag_ids.len {
+        si := e.find_tag_slot(e.docs[id].tag_ids[i])
+        if si >= 0 { remove_sorted($&e.tag_postings[si], id) }
+    }
+    e.docs[id].tag_ids = []int{}
+    e.docs[id].tag_mask = u64(0)
+    e.update_tag_counts()
+    << true
+}
+
+pub fn (e $&SearchEngine) rename_path(old_path &string, new_path &string, new_name &string, new_parent &string) bool {
+    id := e.find_doc_id(old_path)
+    if id < 0 { << false }
+    $saved_tags := []int{}
+    for si in 0:e.docs[id].tag_ids.len { saved_tags.push(e.docs[id].tag_ids[si]) }
+    saved_oc := e.docs[id].open_count
+    saved_lo := e.docs[id].last_open_ms
+    ent := store.IndexedEntry{
+        id: 0,
+        root_id: e.docs[id].root_id,
+        path: *new_path + "",
+        parent_dir: *new_parent + "",
+        name: *new_name + "",
+        name_lower: core.to_lower_ascii(new_name),
+        ext: core.sel_s(e.docs[id].is_dir, "", core.ext_from_name(new_name)),
+        kind: e.docs[id].kind,
+        is_dir: e.docs[id].is_dir,
+        size: e.docs[id].size,
+        mtime_ns: e.docs[id].mtime_ns,
+        mode: e.docs[id].mode,
+        ino: e.docs[id].ino,
+        gen: 1
+    }
+    _ := e.remove_path(old_path)
+    nid := e.upsert_entry(&ent)
+    e.docs[nid].open_count = saved_oc
+    e.docs[nid].last_open_ms = saved_lo
+    for i in 0:saved_tags.len {
+        _ := e.attach_tag(new_path, saved_tags[i])
+    }
+    << true
+}
+
+pub fn (e $&SearchEngine) record_open(path &string, now_ms int) {
+    id := e.find_doc_id(path)
+    if id < 0 { << }
+    e.docs[id].open_count += 1
+    e.docs[id].last_open_ms = now_ms
+}
+
+pub fn (e $&SearchEngine) load_from_db(db &store.CacheDb) {
+    empty_p := store.empty_trigram_pack()
+    e.load_from_db_with_pack(db, &empty_p)
+}
+
+pub fn (e $&SearchEngine) load_from_db_fast(db $&store.CacheDb) {
+    pack := db.take_persisted_trigrams()
+    e.load_from_db_with_pack(db, &pack)
+}
+
+fn (e $&SearchEngine) load_from_db_with_pack(db &store.CacheDb, pack &store.SegmentTrigramPack) {
+    entries := db.load_all_entries()
+    tags := db.list_tags()
+    links := db.load_all_file_tags()
+    frecs := db.load_all_frecency()
+    use_pack := pack.valid && pack.doc_count == entries.len
+
+    init_cap := core.max_i(256, entries.len)
+    $bcap := 256
+    while bcap < init_cap * 2 { bcap = bcap * 2 }
+    $buckets := []int{}
+    for _ in 0:bcap { buckets.push(-1) }
+    e.docs = []IndexDoc{}
+    e.docs.reserve(entries.len)
+    e.active_count = 0
+    e.tombstones = 0
+    e.path_buckets = buckets
+    e.path_next = []int{}
+    e.path_next.reserve(entries.len)
+    e.path_mask = bcap - 1
+    e.name_tri = trigram_index_new(core.sel_i(use_pack, 256, init_cap * 2))
+    e.path_tri = trigram_index_new(core.sel_i(use_pack, 256, init_cap * 2))
+    e.tags = []store.TagDef{}
+    e.tag_postings = [][]int{}
+    for i in 0:tags.len {
+        e.tags.push(store.TagDef{id: tags[i].id, name: tags[i].name + "", color_rgb: tags[i].color_rgb, sort_order: tags[i].sort_order, file_count: 0})
+        e.tag_postings.push([]int{})
+    }
+
+    if use_pack {
+        // Zero-rebuild cold startup: append docs & hydrate delta-varint trigrams directly!
+        for i in 0:entries.len {
+            ent := &entries[i]
+            nlow := core.sel_s(ent.name_lower.len > 0, ent.name_lower + "", core.to_lower_ascii(&ent.name))
+            plow := core.to_lower_ascii(&ent.path)
+            id := e.docs.len
+            e.docs.push(IndexDoc{
+                id: id,
+                root_id: ent.root_id,
+                path: ent.path + "",
+                path_lower: plow,
+                parent_dir: ent.parent_dir + "",
+                name: ent.name + "",
+                name_lower: nlow,
+                ext: ent.ext + "",
+                kind: ent.kind,
+                is_dir: ent.is_dir,
+                size: ent.size,
+                mtime_ns: ent.mtime_ns,
+                mode: ent.mode,
+                ino: ent.ino,
+                depth: core.path_depth(&ent.path),
+                open_count: 0,
+                last_open_ms: 0,
+                tag_ids: []int{},
+                tag_mask: u64(0),
+                deleted: false
+            })
+            b := fnv1a_str(&ent.path) & e.path_mask
+            e.path_next.push(e.path_buckets[b])
+            e.path_buckets[b] = id
+            e.active_count += 1
+        }
+        e.name_tri.hydrate_persisted(&pack.name_tri)
+        e.path_tri.hydrate_persisted(&pack.path_tri)
+    } else {
+        for i in 0:entries.len {
+            _ := e.upsert_entry(&entries[i])
+        }
+    }
+    for i in 0:links.len {
+        _ := e.attach_tag(&links[i].path, links[i].tag_id)
+    }
+    for i in 0:frecs.len {
+        id := e.find_doc_id(&frecs[i].path)
+        if id >= 0 {
+            e.docs[id].open_count = frecs[i].open_count
+            e.docs[id].last_open_ms = frecs[i].last_open_ms
+        }
+    }
+    e.update_tag_counts()
+}
+
+pub fn (e &SearchEngine) export_trigram_pack() store.SegmentTrigramPack {
+    if e.tombstones > 0 {
+        << store.empty_trigram_pack()
+    }
+    << store.SegmentTrigramPack{
+        valid: true,
+        doc_count: e.docs.len,
+        name_tri: e.name_tri.export_persisted(),
+        path_tri: e.path_tri.export_persisted()
+    }
+}

@@ -1,0 +1,601 @@
+@folio/store
+
+core #folio/core
+#hash/crc32
+#strings
+
+// FolioIdx v1 immutable binary segment codec.
+// Pure Xu, zero C/SQLite/FFI dependencies.
+// Layout:
+//   Header (32 B): "FIDX0001" | version(u32) | flags(u32) | doc_count(u32) | dir_count(u32) | ext_count(u32) | body_crc32(u32)
+//   Body:
+//     1. Metadata: next_root_id, next_tag_id, next_entry_id, tags_seeded
+//     2. Roots table
+//     3. Deduplicated DirTable (parent directory strings)
+//     4. Deduplicated ExtTable (extension strings)
+//     5. Packed Entries (referencing dir_id & ext_id; full path reconstructed on load)
+//     6. DirMtimes cache (referencing dir_id)
+//     7. Tags & FileTagLinks
+//     8. Frecency records
+//     9. Pre-built Trigram Inverted Index (name_tri & path_tri, delta-varint postings)
+
+pub const FIDX_MAGIC = "FIDX0001"
+pub const FIDX_VERSION = 1
+pub const FIDX_HEADER_LEN = 32
+pub const FIDX_FLAG_HAS_TRIGRAMS = 1
+
+pub struct BinWriter {
+    pub sb strings.Builder
+}
+
+pub fn bin_writer_new() BinWriter {
+    << BinWriter{sb: strings.builder()}
+}
+
+pub fn (w $&BinWriter) put_u8(v int) {
+    w.sb.write_byte(v & 255)
+}
+
+pub fn (w $&BinWriter) put_u32_le(v int) {
+    w.sb.write_byte(v & 255)
+    w.sb.write_byte((v >> 8) & 255)
+    w.sb.write_byte((v >> 16) & 255)
+    w.sb.write_byte((v >> 24) & 255)
+}
+
+pub fn (w $&BinWriter) put_uvarint(v int) {
+    $x := v
+    if x < 0 { x = 0 }
+    while x >= 128 {
+        w.sb.write_byte((x & 127) | 128)
+        x = x >> 7
+    }
+    w.sb.write_byte(x & 127)
+}
+
+pub fn (w $&BinWriter) put_svarint(v int) {
+    $z := 0
+    if v >= 0 { z = v << 1 }
+    else { z = ((-v) << 1) - 1 }
+    w.put_uvarint(z)
+}
+
+pub fn (w $&BinWriter) put_str(s &string) {
+    w.put_uvarint(s.len)
+    if s.len > 0 { w.sb.write_str(*s + "") }
+}
+
+pub fn (w $&BinWriter) put_postings(lst &[]int) {
+    w.put_uvarint(lst.len)
+    if lst.len == 0 { << }
+    w.put_uvarint(lst[0])
+    $prev := lst[0]
+    for i in 1:lst.len {
+        cur := lst[i]
+        $d := cur - prev
+        if d < 0 { d = 0 }
+        w.put_uvarint(d)
+        prev = cur
+    }
+}
+
+pub fn (w $&BinWriter) bytes() string {
+    << w.sb.text()
+}
+
+pub struct BinReader {
+    pub data string
+    pub pos int
+    pub ok bool
+}
+
+pub fn bin_reader_new(data string) BinReader {
+    << BinReader{data: data, pos: 0, ok: true}
+}
+
+pub fn (r $&BinReader) get_u8() int {
+    if !r.ok || r.pos >= r.data.len {
+        r.ok = false
+        << 0
+    }
+    b := r.data[r.pos] & 255
+    r.pos += 1
+    << b
+}
+
+pub fn (r $&BinReader) get_u32_le() int {
+    if !r.ok || r.pos + 4 > r.data.len {
+        r.ok = false
+        << 0
+    }
+    b0 := r.data[r.pos] & 255
+    b1 := r.data[r.pos + 1] & 255
+    b2 := r.data[r.pos + 2] & 255
+    b3 := r.data[r.pos + 3] & 255
+    r.pos += 4
+    << b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pub fn (r $&BinReader) get_uvarint() int {
+    if !r.ok { << 0 }
+    $val := 0
+    $shift := 0
+    while shift < 63 {
+        if r.pos >= r.data.len {
+            r.ok = false
+            << 0
+        }
+        b := r.data[r.pos] & 255
+        r.pos += 1
+        val = val | ((b & 127) << shift)
+        if b < 128 { << val }
+        shift += 7
+    }
+    r.ok = false
+    << 0
+}
+
+pub fn (r $&BinReader) get_svarint() int {
+    z := r.get_uvarint()
+    if !r.ok { << 0 }
+    if (z & 1) == 0 { << z >> 1 }
+    << -((z >> 1) + 1)
+}
+
+pub fn (r $&BinReader) get_str() string {
+    ln := r.get_uvarint()
+    if !r.ok || ln < 0 || r.pos + ln > r.data.len {
+        r.ok = false
+        << ""
+    }
+    if ln == 0 { << "" }
+    s := r.data[r.pos : r.pos + ln]
+    r.pos += ln
+    << s
+}
+
+pub fn (r $&BinReader) get_postings() []int {
+    ln := r.get_uvarint()
+    if !r.ok || ln < 0 || ln > 16777216 {
+        r.ok = false
+        << []int{}
+    }
+    $out := []int{}
+    if ln == 0 { << out }
+    out.reserve(ln)
+    $cur := r.get_uvarint()
+    if !r.ok { << []int{} }
+    out.push(cur)
+    for _ in 1:ln {
+        d := r.get_uvarint()
+        if !r.ok { << []int{} }
+        cur += d
+        out.push(cur)
+    }
+    << out
+}
+
+struct StrIntern {
+    items []string
+    buckets []int
+    next []int
+    mask int
+}
+
+fn str_intern_hash(s &string) int {
+    $h := 2166136261
+    for i in 0:s.len {
+        h = h ^ ((*s)[i] & 255)
+        h = (h * 16777619) & 0x7FFFFFFF
+    }
+    << h
+}
+
+fn str_intern_new(init_cap int) StrIntern {
+    $cap := 64
+    while cap < init_cap * 2 { cap = cap * 2 }
+    $bk := []int{}
+    for _ in 0:cap { bk.push(-1) }
+    << StrIntern{items: []string{}, buckets: bk, next: []int{}, mask: cap - 1}
+}
+
+fn (st $&StrIntern) grow() {
+    nc := (st.mask + 1) * 2
+    nm := nc - 1
+    $nb := []int{}
+    for _ in 0:nc { nb.push(-1) }
+    for id in 0:st.items.len {
+        b := str_intern_hash(&st.items[id]) & nm
+        st.next[id] = nb[b]
+        nb[b] = id
+    }
+    st.buckets = nb
+    st.mask = nm
+}
+
+fn (st $&StrIntern) intern(s &string) int {
+    b0 := str_intern_hash(s) & st.mask
+    $cur := st.buckets[b0]
+    while cur >= 0 {
+        if st.items[cur] == *s { << cur }
+        cur = st.next[cur]
+    }
+    if (st.items.len + 1) * 3 >= (st.mask + 1) * 2 {
+        st.grow()
+    }
+    id := st.items.len
+    st.items.push(*s + "")
+    b := str_intern_hash(s) & st.mask
+    st.next.push(st.buckets[b])
+    st.buckets[b] = id
+    << id
+}
+
+fn join_dir_name(dir &string, name &string) string {
+    if dir.len == 0 { << *name + "" }
+    last := (*dir)[dir.len - 1] & 255
+    if last == 47 || last == 92 { << (*dir) + (*name) }
+    << (*dir) + "/" + (*name)
+}
+
+fn write_tri_section(w $&BinWriter, tri &PersistedTrigrams) {
+    w.put_uvarint(tri.keys.len)
+    for i in 0:tri.keys.len {
+        w.put_u32_le(tri.keys[i])
+        w.put_postings(&tri.postings[i])
+    }
+}
+
+fn read_tri_section(r $&BinReader) PersistedTrigrams {
+    cnt := r.get_uvarint()
+    if !r.ok || cnt < 0 || cnt > 16777216 {
+        r.ok = false
+        << empty_persisted_trigrams()
+    }
+    $keys := []int{}
+    $posts := [][]int{}
+    keys.reserve(cnt)
+    posts.reserve(cnt)
+    for _ in 0:cnt {
+        k := r.get_u32_le()
+        p := r.get_postings()
+        if !r.ok { << empty_persisted_trigrams() }
+        keys.push(k)
+        posts.push(p)
+    }
+    << PersistedTrigrams{keys: keys, postings: posts}
+}
+
+pub fn encode_entry_body(w $&BinWriter, e &IndexedEntry) {
+    w.put_uvarint(e.id)
+    w.put_uvarint(e.root_id)
+    w.put_str(&e.path)
+    w.put_str(&e.parent_dir)
+    w.put_str(&e.name)
+    w.put_str(&e.ext)
+    w.put_u8(e.kind)
+    $fl := 0
+    if e.is_dir { fl = 1 }
+    w.put_u8(fl)
+    w.put_uvarint(e.size)
+    w.put_uvarint(e.mtime_ns)
+    w.put_uvarint(e.mode)
+    w.put_uvarint(e.ino)
+    w.put_uvarint(e.gen)
+}
+
+pub fn decode_entry_body(r $&BinReader) IndexedEntry {
+    id := r.get_uvarint()
+    rid := r.get_uvarint()
+    p := r.get_str()
+    par := r.get_str()
+    nm := r.get_str()
+    ext := r.get_str()
+    kind := r.get_u8()
+    fl := r.get_u8()
+    sz := r.get_uvarint()
+    mt := r.get_uvarint()
+    md := r.get_uvarint()
+    ino := r.get_uvarint()
+    gen := r.get_uvarint()
+    << IndexedEntry{
+        id: id, root_id: rid, path: p, parent_dir: par,
+        name: nm + "", name_lower: core.to_lower_ascii(&nm), ext: ext,
+        kind: kind, is_dir: (fl & 1) != 0, size: sz, mtime_ns: mt,
+        mode: md, ino: ino, gen: gen
+    }
+}
+
+pub fn encode_segment(m &MemStore, tri &SegmentTrigramPack) string {
+    $dirs := str_intern_new(core.max_i(32, m.entries.len / 8))
+    $exts := str_intern_new(64)
+    $e_dir_ids := []int{}
+    $e_ext_ids := []int{}
+    e_dir_ids.reserve(m.entries.len)
+    e_ext_ids.reserve(m.entries.len)
+    for i in 0:m.entries.len {
+        e_dir_ids.push(dirs.intern(&m.entries[i].parent_dir))
+        e_ext_ids.push(exts.intern(&m.entries[i].ext))
+    }
+    $dm_dir_ids := []int{}
+    dm_dir_ids.reserve(m.dir_mtimes.len)
+    for i in 0:m.dir_mtimes.len {
+        dm_dir_ids.push(dirs.intern(&m.dir_mtimes[i].dir_path))
+    }
+
+    $bw := bin_writer_new()
+    // 1. Metadata
+    bw.put_uvarint(m.next_root_id)
+    bw.put_uvarint(m.next_tag_id)
+    bw.put_uvarint(m.next_entry_id)
+    $seeded_b := 0
+    if m.tags_seeded { seeded_b = 1 }
+    bw.put_u8(seeded_b)
+
+    // 2. Roots
+    bw.put_uvarint(m.roots.len)
+    for i in 0:m.roots.len {
+        rt := &m.roots[i]
+        bw.put_uvarint(rt.id)
+        bw.put_str(&rt.path)
+        $rfl := 0
+        if rt.enabled { rfl = rfl | 1 }
+        if rt.watch { rfl = rfl | 2 }
+        bw.put_u8(rfl)
+        bw.put_uvarint(rt.last_scan_ms)
+        bw.put_uvarint(rt.file_count)
+    }
+
+    // 3. Deduplicated DirTable
+    bw.put_uvarint(dirs.items.len)
+    for i in 0:dirs.items.len { bw.put_str(&dirs.items[i]) }
+
+    // 4. Deduplicated ExtTable
+    bw.put_uvarint(exts.items.len)
+    for i in 0:exts.items.len { bw.put_str(&exts.items[i]) }
+
+    // 5. Entries (columnar-compact referencing dir_id & ext_id)
+    bw.put_uvarint(m.entries.len)
+    for i in 0:m.entries.len {
+        e := &m.entries[i]
+        bw.put_uvarint(e.id)
+        bw.put_uvarint(e.root_id)
+        bw.put_uvarint(e_dir_ids[i])
+        bw.put_uvarint(e_ext_ids[i])
+        bw.put_str(&e.name)
+        bw.put_u8(e.kind)
+        $efl := 0
+        if e.is_dir { efl = 1 }
+        bw.put_u8(efl)
+        bw.put_uvarint(e.size)
+        bw.put_uvarint(e.mtime_ns)
+        bw.put_uvarint(e.mode)
+        bw.put_uvarint(e.ino)
+        bw.put_uvarint(e.gen)
+    }
+
+    // 6. DirMtimes
+    bw.put_uvarint(m.dir_mtimes.len)
+    for i in 0:m.dir_mtimes.len {
+        dm := &m.dir_mtimes[i]
+        bw.put_uvarint(m.dir_root_ids[i])
+        bw.put_uvarint(dm_dir_ids[i])
+        bw.put_uvarint(dm.mtime_ns)
+        bw.put_uvarint(m.dir_gens[i])
+    }
+
+    // 7. Tags & FileTags
+    bw.put_uvarint(m.tags.len)
+    for i in 0:m.tags.len {
+        t := &m.tags[i]
+        bw.put_uvarint(t.id)
+        bw.put_str(&t.name)
+        bw.put_u32_le(t.color_rgb)
+        bw.put_uvarint(t.sort_order)
+    }
+    bw.put_uvarint(m.file_tags.len)
+    for i in 0:m.file_tags.len {
+        ft := &m.file_tags[i]
+        bw.put_str(&ft.path)
+        bw.put_uvarint(ft.tag_id)
+        bw.put_uvarint(ft.ino)
+        bw.put_uvarint(ft.tagged_ms)
+    }
+
+    // 8. Frecency
+    bw.put_uvarint(m.frecency.len)
+    for i in 0:m.frecency.len {
+        fr := &m.frecency[i]
+        bw.put_str(&fr.path)
+        bw.put_uvarint(fr.open_count)
+        bw.put_uvarint(fr.last_open_ms)
+    }
+
+    // 9. Pre-built trigram inverted index (delta-varint postings)
+    $flags := 0
+    if tri.valid && tri.doc_count == m.entries.len {
+        flags = FIDX_FLAG_HAS_TRIGRAMS
+        bw.put_uvarint(tri.doc_count)
+        write_tri_section($&bw, &tri.name_tri)
+        write_tri_section($&bw, &tri.path_tri)
+    }
+
+    body := bw.bytes()
+    crc := crc32.checksum_ieee(&body) & 0xFFFFFFFF
+
+    $hdr := bin_writer_new()
+    hdr.sb.write_str(FIDX_MAGIC)
+    hdr.put_u32_le(FIDX_VERSION)
+    hdr.put_u32_le(flags)
+    hdr.put_u32_le(m.entries.len)
+    hdr.put_u32_le(dirs.items.len)
+    hdr.put_u32_le(exts.items.len)
+    hdr.put_u32_le(crc)
+    hdr.sb.write_str(body)
+    << hdr.bytes()
+}
+
+pub fn decode_segment(raw &string, out_mem $&MemStore, out_tri $&SegmentTrigramPack) bool {
+    out_tri.valid = false
+    out_tri.doc_count = 0
+    out_tri.name_tri = empty_persisted_trigrams()
+    out_tri.path_tri = empty_persisted_trigrams()
+    if raw.len < FIDX_HEADER_LEN { << false }
+    if (*raw)[0:8] != FIDX_MAGIC { << false }
+    $hr := bin_reader_new((*raw)[8:FIDX_HEADER_LEN])
+    ver := hr.get_u32_le()
+    flags := hr.get_u32_le()
+    hdr_docs := hr.get_u32_le()
+    _ := hr.get_u32_le()
+    _ := hr.get_u32_le()
+    want_crc := hr.get_u32_le() & 0xFFFFFFFF
+    if !hr.ok || ver != FIDX_VERSION { << false }
+
+    body := (*raw)[FIDX_HEADER_LEN : raw.len]
+    got_crc := crc32.checksum_ieee(&body) & 0xFFFFFFFF
+    if got_crc != want_crc { << false }
+
+    $r := bin_reader_new(body)
+    out_mem.next_root_id = core.max_i(1, r.get_uvarint())
+    out_mem.next_tag_id = core.max_i(1, r.get_uvarint())
+    out_mem.next_entry_id = core.max_i(1, r.get_uvarint())
+    out_mem.tags_seeded = r.get_u8() != 0
+
+    // Roots
+    rcnt := r.get_uvarint()
+    if !r.ok || rcnt < 0 || rcnt > 100000 { << false }
+    out_mem.roots = []IndexedRoot{}
+    for _ in 0:rcnt {
+        id := r.get_uvarint()
+        p := r.get_str()
+        rfl := r.get_u8()
+        lm := r.get_uvarint()
+        fc := r.get_uvarint()
+        if !r.ok { << false }
+        out_mem.roots.push(IndexedRoot{
+            id: id, path: p, enabled: (rfl & 1) != 0, last_scan_ms: lm, file_count: fc, watch: (rfl & 2) != 0
+        })
+    }
+
+    // DirTable
+    dcnt := r.get_uvarint()
+    if !r.ok || dcnt < 0 || dcnt > 4194304 { << false }
+    $dirs := []string{}
+    dirs.reserve(dcnt)
+    for _ in 0:dcnt {
+        d := r.get_str()
+        if !r.ok { << false }
+        dirs.push(d)
+    }
+
+    // ExtTable
+    xcnt := r.get_uvarint()
+    if !r.ok || xcnt < 0 || xcnt > 1048576 { << false }
+    $exts := []string{}
+    exts.reserve(xcnt)
+    for _ in 0:xcnt {
+        x := r.get_str()
+        if !r.ok { << false }
+        exts.push(x)
+    }
+
+    // Entries
+    ecnt := r.get_uvarint()
+    if !r.ok || ecnt != hdr_docs || ecnt < 0 || ecnt > 16777216 { << false }
+    out_mem.entries = []IndexedEntry{}
+    out_mem.entries.reserve(ecnt)
+    for _ in 0:ecnt {
+        id := r.get_uvarint()
+        rid := r.get_uvarint()
+        did := r.get_uvarint()
+        xid := r.get_uvarint()
+        nm := r.get_str()
+        kind := r.get_u8()
+        efl := r.get_u8()
+        sz := r.get_uvarint()
+        mt := r.get_uvarint()
+        md := r.get_uvarint()
+        ino := r.get_uvarint()
+        gen := r.get_uvarint()
+        if !r.ok || did < 0 || did >= dirs.len || xid < 0 || xid >= exts.len { << false }
+        par := dirs[did] + ""
+        full := join_dir_name(&par, &nm)
+        out_mem.entries.push(IndexedEntry{
+            id: id, root_id: rid, path: full, parent_dir: par,
+            name: nm + "", name_lower: core.to_lower_ascii(&nm), ext: exts[xid] + "",
+            kind: kind, is_dir: (efl & 1) != 0, size: sz, mtime_ns: mt,
+            mode: md, ino: ino, gen: gen
+        })
+    }
+
+    // DirMtimes
+    dmcnt := r.get_uvarint()
+    if !r.ok || dmcnt < 0 || dmcnt > 4194304 { << false }
+    out_mem.dir_mtimes = []DirMtimeRec{}
+    out_mem.dir_root_ids = []int{}
+    out_mem.dir_gens = []int{}
+    out_mem.dir_mtimes.reserve(dmcnt)
+    for _ in 0:dmcnt {
+        drid := r.get_uvarint()
+        did := r.get_uvarint()
+        mt := r.get_uvarint()
+        dg := r.get_uvarint()
+        if !r.ok || did < 0 || did >= dirs.len { << false }
+        out_mem.dir_root_ids.push(drid)
+        out_mem.dir_mtimes.push(DirMtimeRec{dir_path: dirs[did] + "", mtime_ns: mt})
+        out_mem.dir_gens.push(dg)
+    }
+
+    // Tags
+    tcnt := r.get_uvarint()
+    if !r.ok || tcnt < 0 || tcnt > 65536 { << false }
+    out_mem.tags = []TagDef{}
+    for _ in 0:tcnt {
+        tid := r.get_uvarint()
+        tnm := r.get_str()
+        tcol := r.get_u32_le()
+        tord := r.get_uvarint()
+        if !r.ok { << false }
+        out_mem.tags.push(TagDef{id: tid, name: tnm, color_rgb: tcol, sort_order: tord, file_count: 0})
+    }
+
+    // FileTags
+    ftcnt := r.get_uvarint()
+    if !r.ok || ftcnt < 0 || ftcnt > 16777216 { << false }
+    out_mem.file_tags = []FileTagLink{}
+    out_mem.file_tags.reserve(ftcnt)
+    for _ in 0:ftcnt {
+        p := r.get_str()
+        tid := r.get_uvarint()
+        ino := r.get_uvarint()
+        tms := r.get_uvarint()
+        if !r.ok { << false }
+        out_mem.file_tags.push(FileTagLink{path: p, tag_id: tid, ino: ino, tagged_ms: tms})
+    }
+
+    // Frecency
+    fcnt := r.get_uvarint()
+    if !r.ok || fcnt < 0 || fcnt > 16777216 { << false }
+    out_mem.frecency = []FrecencyRec{}
+    out_mem.frecency.reserve(fcnt)
+    for _ in 0:fcnt {
+        p := r.get_str()
+        oc := r.get_uvarint()
+        lm := r.get_uvarint()
+        if !r.ok { << false }
+        out_mem.frecency.push(FrecencyRec{path: p, open_count: oc, last_open_ms: lm})
+    }
+
+    // Optional pre-built trigram section
+    if (flags & FIDX_FLAG_HAS_TRIGRAMS) != 0 {
+        tdocs := r.get_uvarint()
+        nt := read_tri_section($&r)
+        pt := read_tri_section($&r)
+        if !r.ok { << false }
+        out_tri.valid = tdocs == ecnt
+        out_tri.doc_count = tdocs
+        out_tri.name_tri = nt
+        out_tri.path_tri = pt
+    }
+    << r.ok
+}

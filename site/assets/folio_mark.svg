@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="fbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="folder" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#fbg)" stroke="#334155" stroke-width="4"/>
+  <!-- Folder tab & body -->
+  <path d="M48 86 Q48 72 62 72 H104 L120 90 H194 Q208 90 208 104 V182 Q208 196 194 196 H62 Q48 196 48 182 Z" fill="url(#folder)"/>
+  <!-- Inner document card -->
+  <rect x="64" y="108" width="128" height="72" rx="10" fill="#0F172A" opacity="0.88"/>
+  <!-- Search magnifier -->
+  <circle cx="118" cy="144" r="18" fill="none" stroke="#38BDF8" stroke-width="6"/>
+  <line x1="131" y1="157" x2="146" y2="172" stroke="#38BDF8" stroke-width="6" stroke-linecap="round"/>
+  <!-- Tag pill -->
+  <circle cx="168" cy="128" r="8" fill="#F59E0B"/>
+</svg>

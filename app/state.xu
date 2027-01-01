@@ -1,0 +1,429 @@
+@folio/app
+
+core #folio/core
+fi18n #folio/i18n
+plat #folio/platform
+store #folio/store
+idx #folio/index
+rend #folio/render
+#ui/widgets
+
+pub const TAB_MODE_DIR = 0
+pub const TAB_MODE_RECENT = 1
+pub const TAB_MODE_ALL = 2
+pub const TAB_MODE_TAG = 3
+
+pub const SORT_NAME = 0
+pub const SORT_SIZE = 1
+pub const SORT_KIND = 2
+pub const SORT_MTIME = 3
+
+pub const MODAL_NONE = 0
+pub const MODAL_LOCATOR = 1
+pub const MODAL_NEW_TAG = 2
+pub const MODAL_EDIT_TAG = 3
+pub const MODAL_RENAME = 4
+pub const MODAL_NEW_FILE = 5
+pub const MODAL_NEW_DIR = 6
+pub const MODAL_CONFIRM_DEL = 7
+pub const MODAL_ADD_ROOT = 8
+pub const MODAL_ABOUT = 9
+pub const MODAL_SPONSOR = 10
+pub const MODAL_QUICKLOOK = 11
+
+pub const DROP_NONE = 0
+pub const DROP_ROW_DIR = 1
+pub const DROP_FAVORITE = 2
+pub const DROP_TAG = 3
+pub const DROP_VOLUME = 4
+pub const DROP_BREADCRUMB = 5
+pub const DROP_TAB = 6
+
+pub const UNDO_MOVE = 1
+pub const UNDO_RENAME = 2
+
+pub struct BreadcrumbSeg {
+    pub x int
+    pub w int
+    pub path string
+    pub label string
+}
+
+pub struct UndoOp {
+    pub kind int
+    pub src_paths []string
+    pub dst_paths []string
+}
+
+pub struct TabState {
+    pub id int
+    pub title string
+    pub mode int
+    pub cwd string
+    pub xuos_sect int
+    pub history []string
+    pub hist_idx int
+    pub active_tag_ids []int
+    pub search_q string
+    pub search_global bool
+    pub path_editing bool
+    pub path_input string
+    pub view_mode int
+    pub sort_col int
+    pub sort_asc bool
+    pub scroll int
+    pub sel_idx int
+    pub selected_paths []string
+}
+
+pub struct FileRow {
+    pub path string
+    pub parent_dir string
+    pub name string
+    pub ext string
+    pub kind int
+    pub is_dir bool
+    pub size int
+    pub mtime_ns int
+    pub mode int
+    pub ino int
+    pub tag_ids []int
+    pub match_starts []int
+    pub match_lens []int
+    pub score int
+    pub content_line int
+    pub content_snippet string
+}
+
+pub struct GlanceState {
+    pub path string
+    pub name string
+    pub ext string
+    pub kind int
+    pub size int
+    pub mtime_ns int
+    pub mode int
+    pub is_dir bool
+    pub lines []string
+    pub is_hex bool
+    pub img_w int
+    pub img_h int
+    pub child_count int
+    pub child_names []string
+}
+
+pub struct CtxMenuItem {
+    pub id string
+    pub label string
+    pub shortcut string
+    pub danger bool
+    pub sep_after bool
+}
+
+pub struct FolioApp {
+    pub width int
+    pub height int
+    pub cfg core.FolioConfig
+    pub theme core.FolioTheme
+    pub loc string
+    pub win_pol plat.WindowControlPolicy
+    pub win_screen widgets.Screen
+    pub win_cache rend.FolioWidgetCache
+    pub win_screen_dirty bool
+    pub window_maximized bool
+    pub window_pinned bool
+
+    pub db store.CacheDb
+    pub engine idx.SearchEngine
+    pub indexer idx.IndexerHandle
+    pub favorites []plat.FavoriteDir
+    pub volumes []plat.VolumeInfo
+
+    pub tabs []TabState
+    pub active_tab int
+    pub next_tab_id int
+    pub rows []FileRow
+    pub last_search_us int
+    pub glance GlanceState
+
+    pub search_focused bool
+    pub modal int
+    pub modal_input string
+    pub modal_target string
+    pub modal_tag_id int
+    pub modal_color_idx int
+    pub locator_query string
+    pub locator_hits []idx.SearchHit
+    pub locator_sel int
+    pub locator_scroll int
+    pub locator_us int
+
+    pub ctx_open bool
+    pub ctx_x int
+    pub ctx_y int
+    pub ctx_items []CtxMenuItem
+    pub ctx_target string
+
+    pub clipboard_paths []string
+    pub clipboard_cut bool
+    pub toast_msg string
+    pub toast_until_ms int
+    pub last_click_idx int
+    pub last_click_ms int
+    pub sel_anchor int
+    pub drag_src string
+    pub drag_paths []string
+    pub drag_x0 int
+    pub drag_y0 int
+    pub drag_active bool
+    pub drag_copy_mode bool
+    pub drag_mods int
+    pub drag_target_kind int
+    pub drag_target_idx int
+    pub drag_target_label string
+    pub drag_target_path string
+    pub drag_target_tag_id int
+    pub drag_tab_idx int
+    pub drag_collapse_on_up bool
+    pub ext_drop_hover bool
+    pub undo_stack []UndoOp
+    pub bc_segs []BreadcrumbSeg
+    pub hover_x int
+    pub hover_y int
+    pub needs_full_redraw bool
+    pub request_exit bool
+    pub request_minimize bool
+    pub request_toggle_max bool
+    pub request_toggle_pin bool
+    pub request_window_drag bool
+    pub window_focused bool
+    pub logo_img plat.BgImage
+
+    // Media / Quick Look preview state
+    pub preview PreviewData
+    pub audio_player plat.AudioPlayer
+    pub ql_scroll int
+    pub ql_playing bool
+    pub ql_pos_ms int
+    pub ql_last_tick_ms int
+
+    // XUOS least-privilege IPC reply fields
+    pub boot_ipc_ok bool
+    pub sponsor_img plat.SponsorImage
+    pub sponsor_loaded bool
+    pub open_req string
+    pub new_req string
+    pub mkdir_req string
+    pub del_req string
+    pub run_req string
+    pub ren_req string
+    pub clip_req string
+}
+
+pub fn tr(app &FolioApp, key string) string {
+    << fi18n.tr_loc_str(&app.loc, key)
+}
+
+pub fn row_kind_icon(kind int) int {
+    if kind == core.KIND_DIR { << rend.XI_FOLDER_STD }
+    if kind == core.KIND_CODE { << rend.XI_FILE_CODE }
+    if kind == core.KIND_DOC { << rend.XI_FILE_TEXT }
+    if kind == core.KIND_IMAGE { << rend.XI_FILE_IMAGE }
+    if kind == core.KIND_AUDIO { << rend.XI_FILE_AUDIO }
+    if kind == core.KIND_VIDEO { << rend.XI_FILE_VIDEO }
+    if kind == core.KIND_ARCHIVE { << rend.XI_FILE_ARCHIVE }
+    if kind == core.KIND_EXEC { << rend.XI_FILE_BIN }
+    if kind == core.KIND_FONT { << rend.XI_FILE_GENERIC }
+    << rend.XI_FILE_GENERIC
+}
+
+pub fn empty_glance() GlanceState {
+    << GlanceState{
+        path: "", name: "", ext: "", kind: core.KIND_BINARY, size: 0, mtime_ns: 0, mode: 0,
+        is_dir: false, lines: []string{}, is_hex: false, img_w: 0, img_h: 0,
+        child_count: 0, child_names: []string{}
+    }
+}
+
+pub fn new_tab_for_dir(id int, dir string, view_mode int) TabState {
+    norm := core.sel_s(dir.len > 0, plat.plat_norm_path(&dir), "/")
+    title := core.sel_s(norm == "/", "/", plat.plat_basename(&norm))
+    << TabState{
+        id: id,
+        title: title,
+        mode: TAB_MODE_DIR,
+        cwd: norm + "",
+        xuos_sect: 0,
+        history: [norm + ""],
+        hist_idx: 0,
+        active_tag_ids: []int{},
+        search_q: "",
+        search_global: false,
+        path_editing: false,
+        path_input: norm + "",
+        view_mode: view_mode,
+        sort_col: SORT_NAME,
+        sort_asc: true,
+        scroll: 0,
+        sel_idx: 0,
+        selected_paths: []string{}
+    }
+}
+
+pub fn app_new(w int, h int, cfg core.FolioConfig, initial_dir string, db_path string) FolioApp {
+    th := core.theme_by_name(&cfg.theme_name)
+    loc := core.sel_s(cfg.locale.len >= 2, cfg.locale + "", plat.locale_native_get())
+    pol := plat.platform_win_ctrl_policy()
+    $wscr := widgets.hostless_screen(f64(w), f64(h)) >>> (err) {
+        println("folio: hostless_screen error: " + err.msg())
+        <<< 1
+    }
+    $wcache := rend.folio_widget_cache_new()
+    db := store.open_cache_db(db_path)
+    $eng := idx.search_engine_new(1024)
+    eng.max_content_scan_bytes = cfg.max_content_scan_bytes
+    $db_mut := db
+    eng.load_from_db_fast($&db_mut)
+    favs := plat.platform_favorite_dirs()
+    vols := plat.fs_list_volumes()
+    start_dir := core.sel_s(initial_dir.len > 0, initial_dir + "", plat.platform_initial_cwd())
+    tab0 := new_tab_for_dir(1, start_dir, cfg.view_mode)
+    $app := FolioApp{
+        width: w, height: h, cfg: cfg, theme: th, loc: loc,
+        win_pol: pol, win_screen: wscr, win_cache: wcache, win_screen_dirty: true,
+        window_maximized: false, window_pinned: false,
+        db: db_mut, engine: eng, indexer: idx.indexer_handle_new(),
+        favorites: favs, volumes: vols,
+        tabs: [tab0], active_tab: 0, next_tab_id: 2,
+        rows: []FileRow{}, last_search_us: 0, glance: empty_glance(),
+        search_focused: false, modal: MODAL_NONE,
+        modal_input: "", modal_target: "", modal_tag_id: 0, modal_color_idx: 4,
+        locator_query: "", locator_hits: []idx.SearchHit{}, locator_sel: 0, locator_scroll: 0, locator_us: 0,
+        ctx_open: false, ctx_x: 0, ctx_y: 0, ctx_items: []CtxMenuItem{}, ctx_target: "",
+        clipboard_paths: []string{}, clipboard_cut: false,
+        toast_msg: "", toast_until_ms: 0,
+        last_click_idx: -1, last_click_ms: 0,
+        sel_anchor: 0,
+        drag_src: "", drag_paths: []string{}, drag_x0: 0, drag_y0: 0, drag_active: false,
+        drag_copy_mode: false, drag_mods: 0,
+        drag_target_kind: DROP_NONE, drag_target_idx: -1,
+        drag_target_label: "", drag_target_path: "", drag_target_tag_id: 0,
+        drag_tab_idx: -1, drag_collapse_on_up: false, ext_drop_hover: false,
+        undo_stack: []UndoOp{}, bc_segs: []BreadcrumbSeg{},
+        hover_x: -1, hover_y: -1,
+        needs_full_redraw: true, request_exit: false,
+        request_minimize: false, request_toggle_max: false,
+        request_toggle_pin: false, request_window_drag: false,
+        window_focused: true,
+        logo_img: plat.platform_load_logo_image(),
+        preview: empty_preview_data(),
+        audio_player: plat.audio_player_empty(),
+        ql_scroll: 0, ql_playing: false, ql_pos_ms: 0, ql_last_tick_ms: 0,
+        boot_ipc_ok: false,
+        sponsor_img: plat.sponsor_image_empty(),
+        sponsor_loaded: false,
+        open_req: "", new_req: "", mkdir_req: "", del_req: "",
+        run_req: "", ren_req: "", clip_req: ""
+    }
+    app.sync_win_ctrl_screen()
+    << app
+}
+
+pub fn (a $&FolioApp) sync_win_ctrl_screen() {
+    a.win_screen = widgets.hostless_screen(f64(a.width), f64(a.height)) >>> (err) {
+        println("folio: hostless_screen error: " + err.msg())
+        <<< 1
+    }
+    st := rend.theme_to_widget_styles(&a.theme)
+    a.win_screen.set_styles(&st) >>> (err) {
+        _ := err
+        <<
+    }
+    wc_id := a.win_screen.window_controls() >>> (err) {
+        _ := err
+        <<
+    }
+    wpol := widgets.WindowControlPolicy{show_min: a.win_pol.show_min, show_max: a.win_pol.show_max, show_pin: a.win_pol.show_pin}
+    _ := a.win_screen.set_window_controls_policy(wc_id, &wpol) >>> (err) {
+        _ := err
+        <<
+    }
+    _ := a.win_screen.set_window_controls_pinned(wc_id, a.window_pinned) >>> (err) {
+        _ := err
+        <<
+    }
+    _ := a.win_screen.place(wc_id, 0.0, 0.0, f64(core.TITLEBAR_H + 36), f64(core.TITLEBAR_H)) >>> (err) {
+        _ := err
+        <<
+    }
+    a.win_cache.invalidate()
+    a.win_screen_dirty = false
+}
+
+pub fn (a &FolioApp) cur_tab() &TabState {
+    ti := core.clamp_i(a.active_tab, 0, core.max_i(0, a.tabs.len - 1))
+    << &a.tabs[ti]
+}
+
+pub fn (a $&FolioApp) cur_tab_mut() $&TabState {
+    ti := core.clamp_i(a.active_tab, 0, core.max_i(0, a.tabs.len - 1))
+    << $&a.tabs[ti]
+}
+
+pub fn (a &FolioApp) tag_by_id(tid int) store.TagDef {
+    for i in 0:a.engine.tags.len {
+        if a.engine.tags[i].id == tid { << a.engine.tags[i] }
+    }
+    << store.TagDef{id: 0, name: "", color_rgb: core.TAG_COLOR_SLATE, sort_order: 0, file_count: 0}
+}
+
+pub fn (a $&FolioApp) find_row_by_path(path &string) int {
+    for i in 0:a.rows.len {
+        if a.rows[i].path == *path { << i }
+    }
+    << -1
+}
+
+pub fn (a &FolioApp) is_path_selected(path &string) bool {
+    t := a.cur_tab()
+    for i in 0:t.selected_paths.len {
+        if t.selected_paths[i] == *path { << true }
+    }
+    << false
+}
+
+pub fn (a &FolioApp) active_selection_paths() []string {
+    t := a.cur_tab()
+    if t.selected_paths.len > 0 {
+        $out := []string{}
+        for i in 0:t.selected_paths.len { out.push(t.selected_paths[i] + "") }
+        << out
+    }
+    if t.sel_idx >= 0 && t.sel_idx < a.rows.len {
+        << [a.rows[t.sel_idx].path + ""]
+    }
+    << []string{}
+}
+
+pub fn (a $&FolioApp) set_toast(msg string, now_ms int) {
+    a.toast_msg = msg
+    a.toast_until_ms = now_ms + 2800
+    a.needs_full_redraw = true
+}
+
+pub fn is_xuos_writable_path(p &string) bool {
+    $tp := *p + ""
+    if tp.len > 1 && core.ends_with(&tp, "/") { tp = tp[0 : tp.len - 1] }
+    << (core.starts_with(&tp, "/tmp/") && tp.len > 5) ||
+       (core.starts_with(&tp, "/Volumes/NVMe/") && tp.len > 14) ||
+       (core.starts_with(&tp, "/Volumes/SATA/") && tp.len > 14)
+}
+
+pub fn xuos_vol_tag(p &string) int {
+    $tp := *p + ""
+    if tp.len > 1 && core.ends_with(&tp, "/") { tp = tp[0 : tp.len - 1] }
+    if core.starts_with(&tp, "/tmp/") && tp.len > 5 { << 1 }
+    if core.starts_with(&tp, "/Volumes/NVMe/") && tp.len > 14 { << 2 }
+    if core.starts_with(&tp, "/Volumes/SATA/") && tp.len > 14 { << 3 }
+    << 0
+}

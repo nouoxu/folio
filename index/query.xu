@@ -1,0 +1,389 @@
+@folio/index
+
+core #folio/core
+#strings
+#time
+
+pub const CLAUSE_TERM = 0
+pub const CLAUSE_TAG = 1
+pub const CLAUSE_EXT = 2
+pub const CLAUSE_KIND = 3
+pub const CLAUSE_SIZE = 4
+pub const CLAUSE_MTIME = 5
+pub const CLAUSE_IN_PATH = 6
+pub const CLAUSE_GLOB = 7
+pub const CLAUSE_REGEX = 8
+pub const CLAUSE_CONTENT = 9
+pub const CLAUSE_UNTAGGED = 10
+
+pub struct QueryClause {
+    pub kind int
+    pub negated bool
+    pub raw string
+    pub val string
+    pub values []string
+    pub int_a int
+    pub int_b int
+    pub cmp_op int
+}
+
+pub struct QueryGroup {
+    pub clauses []QueryClause
+}
+
+pub struct ParsedQuery {
+    pub raw string
+    pub groups []QueryGroup
+    pub has_content bool
+}
+
+pub struct QueryChip {
+    pub label string
+    pub raw_token string
+    pub kind int
+    pub negated bool
+}
+
+fn parse_size_unit(s &string) int {
+    tr := core.to_lower_ascii(&strings.trim_space(s))
+    if tr.len == 0 { << -1 }
+    $i := 0
+    $num := 0
+    $digits := 0
+    while i < tr.len {
+        c := tr[i] & 255
+        if c >= 48 && c <= 57 {
+            num = num * 10 + (c - 48)
+            digits += 1
+            i += 1
+        } else {
+            <-
+        }
+    }
+    if digits == 0 { << -1 }
+    $frac := 0
+    $fdiv := 1
+    if i < tr.len && (tr[i] & 255) == 46 {
+        i += 1
+        while i < tr.len {
+            c := tr[i] & 255
+            if c >= 48 && c <= 57 {
+                if fdiv < 1000 {
+                    frac = frac * 10 + (c - 48)
+                    fdiv *= 10
+                }
+                i += 1
+            } else {
+                <-
+            }
+        }
+    }
+    unit := tr[i : tr.len]
+    $mult := 1
+    if unit == "k" || unit == "kb" || unit == "kib" { mult = 1024 }
+    else if unit == "m" || unit == "mb" || unit == "mib" { mult = 1048576 }
+    else if unit == "g" || unit == "gb" || unit == "gib" { mult = 1073741824 }
+    else if unit.len > 0 && unit != "b" { << -1 }
+    $div_s := fdiv
+    if div_s <= 0 { div_s = 1 }
+    << num * mult + (frac * mult) / div_s
+}
+
+fn parse_size_clause(val &string, raw string, neg bool) QueryClause {
+    dots := core.index_of(val, "..", 0)
+    if dots > 0 && dots + 2 < val.len {
+        lo_s := (*val)[0:dots]
+        hi_s := (*val)[dots + 2 : val.len]
+        lo := parse_size_unit(&lo_s)
+        hi := parse_size_unit(&hi_s)
+        if lo >= 0 && hi >= 0 {
+            << QueryClause{kind: CLAUSE_SIZE, negated: neg, raw: raw, val: *val + "", values: []string{}, int_a: lo, int_b: hi, cmp_op: 5}
+        }
+    }
+    $op := 0
+    $rest := *val + ""
+    if core.starts_with(&rest, ">=") {
+        op = 2
+        rest = rest[2 : rest.len]
+    }
+    else if core.starts_with(&rest, "<=") {
+        op = 4
+        rest = rest[2 : rest.len]
+    }
+    else if core.starts_with(&rest, ">") {
+        op = 1
+        rest = rest[1 : rest.len]
+    }
+    else if core.starts_with(&rest, "<") {
+        op = 3
+        rest = rest[1 : rest.len]
+    }
+    else if core.starts_with(&rest, "=") {
+        op = 0
+        rest = rest[1 : rest.len]
+    }
+    b := parse_size_unit(&rest)
+    if b < 0 {
+        << QueryClause{kind: CLAUSE_TERM, negated: neg, raw: raw, val: core.to_lower_ascii(&raw), values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+    }
+    << QueryClause{kind: CLAUSE_SIZE, negated: neg, raw: raw, val: *val + "", values: []string{}, int_a: b, int_b: 0, cmp_op: op}
+}
+
+fn parse_duration_ns(s &string) int {
+    low := core.to_lower_ascii(&strings.trim_space(s))
+    if low == "today" || low == "今天" { << 86400 * 1000000000 }
+    if low == "yesterday" || low == "昨天" { << 2 * 86400 * 1000000000 }
+    if low == "week" || low == "本周" { << 7 * 86400 * 1000000000 }
+    if low == "month" || low == "本月" { << 30 * 86400 * 1000000000 }
+    if low == "year" { << 365 * 86400 * 1000000000 }
+    $i := 0
+    $n := 0
+    $digits := 0
+    while i < low.len {
+        c := low[i] & 255
+        if c >= 48 && c <= 57 {
+            n = n * 10 + (c - 48)
+            digits += 1
+            i += 1
+        } else {
+            <-
+        }
+    }
+    if digits == 0 { << -1 }
+    u := low[i : low.len]
+    $sec := 86400
+    if u == "s" || u == "sec" { sec = 1 }
+    else if u == "m" || u == "min" { sec = 60 }
+    else if u == "h" || u == "hr" || u == "hour" { sec = 3600 }
+    else if u == "d" || u == "day" || u.len == 0 { sec = 86400 }
+    else if u == "w" || u == "wk" || u == "week" { sec = 7 * 86400 }
+    else if u == "mo" { sec = 30 * 86400 }
+    else if u == "y" { sec = 365 * 86400 }
+    else { << -1 }
+    << n * sec * 1000000000
+}
+
+fn parse_mtime_clause(val &string, raw string, neg bool, now_ns int) QueryClause {
+    // cmp_op: 1 => newer than cutoff (mtime >= now - dur), 2 => older than cutoff (mtime <= now - dur)
+    $older := false
+    $rest := *val + ""
+    if core.starts_with(&rest, ">") {
+        older = true
+        rest = rest[1 : rest.len]
+        if core.starts_with(&rest, "=") { rest = rest[1 : rest.len] }
+    } else if core.starts_with(&rest, "<") {
+        older = false
+        rest = rest[1 : rest.len]
+        if core.starts_with(&rest, "=") { rest = rest[1 : rest.len] }
+    }
+    dur := parse_duration_ns(&rest)
+    if dur < 0 {
+        << QueryClause{kind: CLAUSE_TERM, negated: neg, raw: raw, val: core.to_lower_ascii(&raw), values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+    }
+    $cutoff := now_ns - dur
+    if cutoff < 0 { cutoff = 0 }
+    << QueryClause{
+        kind: CLAUSE_MTIME, negated: neg, raw: raw, val: *val + "",
+        values: []string{}, int_a: cutoff, int_b: dur, cmp_op: core.sel_i(older, 2, 1)
+    }
+}
+
+fn tokenize_query(raw &string) []string {
+    $toks := []string{}
+    $i := 0
+    n := raw.len
+    while i < n {
+        while i < n && (((*raw)[i] & 255) == 32 || ((*raw)[i] & 255) == 9) { i += 1 }
+        if i >= n { <- }
+        if ((*raw)[i] & 255) == 124 {
+            toks.push("|")
+            i += 1
+            ->
+        }
+        $buf := ""
+        $in_q := false
+        while i < n {
+            c := (*raw)[i] & 255
+            if c == 34 {
+                in_q = !in_q
+                buf.push_byte(c)
+                i += 1
+            } else if !in_q && (c == 32 || c == 9 || c == 124) {
+                <-
+            } else {
+                buf.push_byte(c)
+                i += 1
+            }
+        }
+        if buf.len > 0 { toks.push(buf) }
+    }
+    << toks
+}
+
+fn unquote_inner(s &string) string {
+    if s.len >= 2 && ((*s)[0] & 255) == 34 && ((*s)[s.len - 1] & 255) == 34 {
+        << (*s)[1 : s.len - 1]
+    }
+    << *s + ""
+}
+
+fn split_ext_list(v &string) []string {
+    parts := core.split_csv_trim(v)
+    $out := []string{}
+    for i in 0:parts.len {
+        $e := core.to_lower_ascii(&parts[i])
+        if core.starts_with(&e, ".") { e = e[1 : e.len] }
+        if e.len > 0 { out.push(e) }
+    }
+    << out
+}
+
+fn parse_single_token(tok_in &string, now_ns int) QueryClause {
+    raw := *tok_in + ""
+    $neg := false
+    $tok := *tok_in + ""
+    if tok.len > 1 && (((tok[0] & 255) == 45) || ((tok[0] & 255) == 33)) {
+        neg = true
+        tok = tok[1 : tok.len]
+    }
+    if tok.len > 1 && (tok[0] & 255) == 35 {
+        tval := tok[1 : tok.len]
+        tlist := core.split_csv_trim(&tval)
+        if tlist.len == 1 && core.to_lower_ascii(&tlist[0]) == "none" {
+            << QueryClause{kind: CLAUSE_UNTAGGED, negated: neg, raw: raw, val: "none", values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+        }
+        << QueryClause{kind: CLAUSE_TAG, negated: neg, raw: raw, val: core.to_lower_ascii(&tval), values: tlist, int_a: 0, int_b: 0, cmp_op: 0}
+    }
+    if tok.len >= 2 && (tok[0] & 255) == 34 && (tok[tok.len - 1] & 255) == 34 {
+        inner := unquote_inner(&tok)
+        << QueryClause{kind: CLAUSE_TERM, negated: neg, raw: raw, val: core.to_lower_ascii(&inner), values: []string{}, int_a: 1, int_b: 0, cmp_op: 0}
+    }
+    $colon := core.index_of_byte(&tok, 58, 0)
+    // Support Chinese full-width colon '：' (0xEF 0xBC 0x9A)
+    $colon_len := 1
+    if colon < 0 {
+        fc := core.index_of(&tok, "：", 0)
+        if fc > 0 {
+            colon = fc
+            colon_len = 3
+        }
+    }
+    if colon > 0 && colon + colon_len < tok.len {
+        k_raw := tok[0:colon]
+        k := core.to_lower_ascii(&k_raw)
+        v_raw := tok[colon + colon_len : tok.len]
+        v := unquote_inner(&v_raw)
+        if k == "tag" || k == "tags" || k == "label" || k == "标签" {
+            vl := core.to_lower_ascii(&v)
+            if vl == "none" || vl == "untagged" || vl == "无" {
+                << QueryClause{kind: CLAUSE_UNTAGGED, negated: neg, raw: raw, val: "none", values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+            }
+            << QueryClause{kind: CLAUSE_TAG, negated: neg, raw: raw, val: vl, values: core.split_csv_trim(&v), int_a: 0, int_b: 0, cmp_op: 0}
+        }
+        if k == "ext" || k == "extension" || k == "后缀" || k == "扩展名" {
+            exts := split_ext_list(&v)
+            if exts.len > 0 {
+                << QueryClause{kind: CLAUSE_EXT, negated: neg, raw: raw, val: core.to_lower_ascii(&v), values: exts, int_a: 0, int_b: 0, cmp_op: 0}
+            }
+        }
+        if k == "kind" || k == "type" || k == "is" || k == "类型" {
+            kd := core.parse_kind_name(&v)
+            if kd >= 0 {
+                << QueryClause{kind: CLAUSE_KIND, negated: neg, raw: raw, val: core.to_lower_ascii(&v), values: []string{}, int_a: kd, int_b: 0, cmp_op: 0}
+            }
+        }
+        if k == "size" || k == "大小" {
+            << parse_size_clause(&v, raw, neg)
+        }
+        if k == "mtime" || k == "modified" || k == "date" || k == "时间" {
+            << parse_mtime_clause(&v, raw, neg, now_ns)
+        }
+        if k == "in" || k == "path" || k == "dir" || k == "目录" || k == "路径" {
+            << QueryClause{kind: CLAUSE_IN_PATH, negated: neg, raw: raw, val: core.to_lower_ascii(&v), values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+        }
+        if k == "re" || k == "regex" || k == "正则" {
+            << QueryClause{kind: CLAUSE_REGEX, negated: neg, raw: raw, val: v, values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+        }
+        if k == "content" || k == "text" || k == "grep" || k == "内容" {
+            << QueryClause{kind: CLAUSE_CONTENT, negated: neg, raw: raw, val: core.to_lower_ascii(&v), values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+        }
+    }
+    if core.to_lower_ascii(&tok) == "untagged" {
+        << QueryClause{kind: CLAUSE_UNTAGGED, negated: neg, raw: raw, val: "none", values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+    }
+    if core.index_of_byte(&tok, 42, 0) >= 0 || core.index_of_byte(&tok, 63, 0) >= 0 {
+        << QueryClause{kind: CLAUSE_GLOB, negated: neg, raw: raw, val: core.to_lower_ascii(&tok), values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+    }
+    << QueryClause{kind: CLAUSE_TERM, negated: neg, raw: raw, val: core.to_lower_ascii(&tok), values: []string{}, int_a: 0, int_b: 0, cmp_op: 0}
+}
+
+pub fn parse_query_at(raw &string, now_ns int) ParsedQuery {
+    $pq := ParsedQuery{raw: *raw + "", groups: []QueryGroup{}, has_content: false}
+    toks := tokenize_query(raw)
+    if toks.len == 0 { << pq }
+    $cur := QueryGroup{clauses: []QueryClause{}}
+    for i in 0:toks.len {
+        if toks[i] == "|" {
+            if cur.clauses.len > 0 {
+                $cc := []QueryClause{}
+                for k in 0:cur.clauses.len {
+                    c0 := &cur.clauses[k]
+                    $vs := []string{}
+                    for vi in 0:c0.values.len { vs.push(c0.values[vi] + "") }
+                    cc.push(QueryClause{
+                        kind: c0.kind, negated: c0.negated, raw: c0.raw + "", val: c0.val + "",
+                        values: vs, int_a: c0.int_a, int_b: c0.int_b, cmp_op: c0.cmp_op
+                    })
+                }
+                pq.groups.push(QueryGroup{clauses: cc})
+                cur = QueryGroup{clauses: []QueryClause{}}
+            }
+            ->
+        }
+        c := parse_single_token(&toks[i], now_ns)
+        if c.kind == CLAUSE_CONTENT { pq.has_content = true }
+        cur.clauses.push(c)
+    }
+    if cur.clauses.len > 0 {
+        $cc := []QueryClause{}
+        for k in 0:cur.clauses.len {
+            c0 := &cur.clauses[k]
+            $vs := []string{}
+            for vi in 0:c0.values.len { vs.push(c0.values[vi] + "") }
+            cc.push(QueryClause{
+                kind: c0.kind, negated: c0.negated, raw: c0.raw + "", val: c0.val + "",
+                values: vs, int_a: c0.int_a, int_b: c0.int_b, cmp_op: c0.cmp_op
+            })
+        }
+        pq.groups.push(QueryGroup{clauses: cc})
+    }
+    << pq
+}
+
+pub fn parse_query(raw &string) ParsedQuery {
+    << parse_query_at(raw, int(time.now()))
+}
+
+pub fn query_describe_chips(pq &ParsedQuery) []QueryChip {
+    $out := []QueryChip{}
+    for gi in 0:pq.groups.len {
+        cls := &pq.groups[gi].clauses
+        for ci in 0:cls.len {
+            c := &cls[ci]
+            if c.kind == CLAUSE_TERM && !c.negated { -> }
+            pfx := core.sel_s(c.negated, "-", "")
+            $lbl := c.raw + ""
+            if c.kind == CLAUSE_TERM { lbl = pfx + c.val }
+            else if c.kind == CLAUSE_TAG { lbl = pfx + "#" + c.val }
+            else if c.kind == CLAUSE_UNTAGGED { lbl = pfx + "tag:none" }
+            else if c.kind == CLAUSE_EXT { lbl = pfx + "ext:" + c.val }
+            else if c.kind == CLAUSE_KIND { lbl = pfx + "kind:" + c.val }
+            else if c.kind == CLAUSE_SIZE { lbl = pfx + "size:" + c.val }
+            else if c.kind == CLAUSE_MTIME { lbl = pfx + "mtime:" + c.val }
+            else if c.kind == CLAUSE_IN_PATH { lbl = pfx + "in:" + c.val }
+            else if c.kind == CLAUSE_CONTENT { lbl = pfx + "content:" + c.val }
+            out.push(QueryChip{label: lbl, raw_token: c.raw + "", kind: c.kind, negated: c.negated})
+        }
+    }
+    << out
+}

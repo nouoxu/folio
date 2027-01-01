@@ -1,0 +1,277 @@
+@folio/index
+$hosted !wasi
+
+core #folio/core
+plat #folio/platform
+store #folio/store
+#os/fsnotify
+#time
+
+pub const MSG_PROGRESS = 1
+pub const MSG_DONE = 2
+pub const MSG_WATCH_EVENT = 3
+
+pub struct ScanStats {
+    pub root_id int
+    pub root_path string
+    pub files int
+    pub dirs int
+    pub skipped_dirs int
+    pub elapsed_ms int
+}
+
+pub struct IndexMsg {
+    pub kind int
+    pub root_path string
+    pub files int
+    pub dirs int
+    pub elapsed_ms int
+    pub changed_dir string
+}
+
+pub struct IndexerHandle {
+    pub msg_ch chan IndexMsg
+    pub scanning bool
+    pub watched_dir string
+    pub watch_stop chan int
+    pub has_watch bool
+}
+
+pub fn indexer_handle_new() IndexerHandle {
+    << IndexerHandle{
+        msg_ch: chan IndexMsg{cap: 64},
+        scanning: false,
+        watched_dir: "",
+        watch_stop: chan int{cap: 1},
+        has_watch: false
+    }
+}
+
+fn should_ignore_dir(name &string, ignore_dirs &[]string) bool {
+    for i in 0:ignore_dirs.len {
+        if *name == ignore_dirs[i] { << true }
+    }
+    << false
+}
+
+fn find_cached_dir_mtime(cache &[]store.DirMtimeRec, dir_path &string) int {
+    for i in 0:cache.len {
+        if cache[i].dir_path == *dir_path { << cache[i].mtime_ns }
+    }
+    << -1
+}
+
+pub fn scan_root_sync(
+    db $&store.CacheDb,
+    root_path string,
+    ignore_dirs &[]string,
+    max_entries int,
+    incremental bool
+) ScanStats {
+    t0 := time.now()
+    norm_root := plat.plat_norm_path(&root_path)
+    if norm_root.len == 0 || !plat.fs_is_dir(&norm_root) {
+        << ScanStats{root_id: 0, root_path: norm_root, files: 0, dirs: 0, skipped_dirs: 0, elapsed_ms: 0}
+    }
+    rid := db.ensure_root(norm_root + "")
+    gen := db.next_scan_gen(rid)
+    cached_mtimes := core.sel_i(incremental, 1, 0)
+    $dm_cache := []store.DirMtimeRec{}
+    if cached_mtimes == 1 {
+        dm_cache = db.load_dir_mtimes(rid)
+    }
+
+    $queue := [norm_root + ""]
+    $qhead := 0
+    $batch := []store.IndexedEntry{}
+    $dm_batch := []store.DirMtimeRec{}
+    $files := 0
+    $dirs := 0
+    $skipped := 0
+    $cap_lim := max_entries
+    if cap_lim <= 0 { cap_lim = 250000 }
+
+    while qhead < queue.len && (files + dirs) < cap_lim {
+        cur_dir := queue[qhead]
+        qhead += 1
+        $dok := false
+        dmeta := plat.fs_stat_meta(&cur_dir, $&dok)
+        if !dok || !dmeta.is_dir { -> }
+        dirs += 1
+
+        // Incremental skip optimization: unchanged directory mtime keeps existing children's gen updated.
+        prev_mt := core.sel_i(cached_mtimes == 1, find_cached_dir_mtime(&dm_cache, &cur_dir), -1)
+        if cached_mtimes == 1 && prev_mt > 0 && prev_mt == dmeta.mtime_ns {
+            db.mark_dir_entries_gen(rid, &cur_dir, gen)
+            skipped += 1
+            // Still enqueue child dirs from current listing to catch nested edits.
+            children := plat.fs_list_dir_meta(&cur_dir, false)
+            for ci in 0:children.len {
+                ch := &children[ci]
+                if ch.is_dir && !ch.is_symlink && !should_ignore_dir(&ch.name, ignore_dirs) {
+                    queue.push(ch.path + "")
+                }
+            }
+            ->
+        }
+
+        dm_batch.push(store.DirMtimeRec{dir_path: cur_dir + "", mtime_ns: dmeta.mtime_ns})
+        children := plat.fs_list_dir_meta(&cur_dir, false)
+        for ci in 0:children.len {
+            ch := &children[ci]
+            if should_ignore_dir(&ch.name, ignore_dirs) { -> }
+            kind := core.detect_file_kind(&ch.name, ch.is_dir)
+            batch.push(store.IndexedEntry{
+                id: 0,
+                root_id: rid,
+                path: ch.path + "",
+                parent_dir: cur_dir + "",
+                name: ch.name + "",
+                name_lower: core.to_lower_ascii(&ch.name),
+                ext: ch.ext + "",
+                kind: kind,
+                is_dir: ch.is_dir,
+                size: ch.size,
+                mtime_ns: ch.mtime_ns,
+                mode: ch.mode,
+                ino: ch.ino,
+                gen: gen
+            })
+            if ch.is_dir && !ch.is_symlink {
+                queue.push(ch.path + "")
+            } else {
+                files += 1
+            }
+            if batch.len >= 2000 {
+                db.upsert_entries_batch(rid, gen, &batch)
+                batch = []store.IndexedEntry{}
+            }
+        }
+        if dm_batch.len >= 500 {
+            db.upsert_dir_mtimes_batch(rid, gen, &dm_batch)
+            dm_batch = []store.DirMtimeRec{}
+        }
+    }
+    if batch.len > 0 { db.upsert_entries_batch(rid, gen, &batch) }
+    if dm_batch.len > 0 { db.upsert_dir_mtimes_batch(rid, gen, &dm_batch) }
+    db.prune_stale_entries(rid, gen)
+    db.reconcile_moved_tags(rid)
+    now_ms := int(time.now() / 1000000)
+    db.update_root_scan_meta(rid, now_ms, files + dirs)
+    elapsed_ms := core.max_i(1, int((time.now() - t0) / 1000000))
+    << ScanStats{root_id: rid, root_path: norm_root, files: files, dirs: dirs, skipped_dirs: skipped, elapsed_ms: elapsed_ms}
+}
+
+fn bg_scan_worker(db_path string, roots []string, ignore_dirs []string, out_ch chan IndexMsg) {
+    $db := store.open_cache_db(db_path)
+    $tot_files := 0
+    $tot_dirs := 0
+    t0 := time.now()
+    for i in 0:roots.len {
+        st := scan_root_sync($&db, roots[i] + "", &ignore_dirs, 250000, true)
+        tot_files += st.files
+        tot_dirs += st.dirs
+        out_ch <- IndexMsg{
+            kind: MSG_PROGRESS,
+            root_path: st.root_path + "",
+            files: tot_files,
+            dirs: tot_dirs,
+            elapsed_ms: st.elapsed_ms,
+            changed_dir: ""
+        }
+    }
+    $eng := search_engine_new(core.max_i(256, tot_files + tot_dirs))
+    eng.load_from_db(&db)
+    pack := eng.export_trigram_pack()
+    if !db.compact_with_trigrams(&pack) {
+        db.checkpoint()
+    }
+    db.close()
+    elapsed := core.max_i(1, int((time.now() - t0) / 1000000))
+    out_ch <- IndexMsg{
+        kind: MSG_DONE,
+        root_path: core.sel_s(roots.len > 0, roots[0] + "", ""),
+        files: tot_files,
+        dirs: tot_dirs,
+        elapsed_ms: elapsed,
+        changed_dir: ""
+    }
+}
+
+pub fn (h $&IndexerHandle) start_background_scan(db_path &string, roots &[]string, ignore_dirs &[]string) {
+    if h.scanning || roots.len == 0 { << }
+    h.scanning = true
+    $rcopy := []string{}
+    for i in 0:roots.len { rcopy.push(roots[i] + "") }
+    $icopy := []string{}
+    for i in 0:ignore_dirs.len { icopy.push(ignore_dirs[i] + "") }
+    xu bg_scan_worker(*db_path + "", rcopy, icopy, h.msg_ch)
+}
+
+fn dir_watch_worker(dir string, stop_ch chan int, out_ch chan IndexMsg) {
+    $w := fsnotify.new_watcher()
+    _ := w.add(dir + "") >>> (err) {
+        _ := err
+        <<
+    }
+    while true {
+        $stopped := false
+        select {
+            _sig := <-stop_ch {
+                stopped = true
+            }
+            else {}
+        }
+        if stopped { <- }
+        evts := w.wait(600) >>> (err) {
+            _ := err
+            <-
+        }
+        if evts.len > 0 {
+            out_ch <- IndexMsg{
+                kind: MSG_WATCH_EVENT,
+                root_path: "",
+                files: evts.len,
+                dirs: 0,
+                elapsed_ms: 0,
+                changed_dir: dir + ""
+            }
+        }
+    }
+    _ := w.close()
+}
+
+pub fn (h $&IndexerHandle) watch_dir(dir &string) {
+    if *dir == h.watched_dir { << }
+    if h.has_watch {
+        select {
+            h.watch_stop <- 1 {}
+            else {}
+        }
+    }
+    h.watched_dir = *dir + ""
+    if dir.len == 0 || !plat.fs_is_dir(dir) {
+        h.has_watch = false
+        <<
+    }
+    h.watch_stop = chan int{cap: 1}
+    h.has_watch = true
+    xu dir_watch_worker(*dir + "", h.watch_stop, h.msg_ch)
+}
+
+pub fn (h $&IndexerHandle) poll_messages() []IndexMsg {
+    $out := []IndexMsg{}
+    for _ in 0:32 {
+        $got := false
+        select {
+            m := <-h.msg_ch {
+                if m.kind == MSG_DONE { h.scanning = false }
+                out.push(m)
+                got = true
+            }
+            else {}
+        }
+        if !got { <- }
+    }
+    << out
+}

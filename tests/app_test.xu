@@ -1,0 +1,51 @@
+@main
+
+core #folio/core
+fi18n #folio/i18n
+plat #folio/platform
+
+fn assert_eq_s(got string, want string, msg string) {
+    if got != want {
+        eprintln("FAIL: " + msg + " (got '" + got + "', want '" + want + "')")
+        <<< 1
+    }
+}
+
+fn assert_eq_i(got int, want int, msg string) {
+    if got != want {
+        eprintln("FAIL: " + msg + " (got " + str(got) + ", want " + str(want) + ")")
+        <<< 1
+    }
+}
+
+fn main() int {
+    // 1. XUOS smoke i18n invariants
+    assert_eq_s(fi18n.tr_loc_str(&"zh-CN", "folio.title"), "归藏", "zh-CN folio.title")
+    assert_eq_s(fi18n.tr_loc_str(&"fr-FR", "folio.title"), "Folio", "fr-FR folio.title")
+    assert_eq_s(fi18n.tr_loc_str(&"ja-JP", "folio.sect.all"), "すべて", "ja-JP folio.sect.all")
+
+    // 2. 3-layer config cascade: defaults -> system.xun -> folio/config.xun
+    $cfg := core.config_default()
+    sys_raw := "theme: light\nlocale: ja-JP\nfont_size: 16\n"
+    core.apply_system_config_xun($&cfg, &sys_raw)
+    assert_eq_s(cfg.theme_name, "light", "system.xun theme")
+    assert_eq_s(cfg.locale, "ja-JP", "system.xun locale")
+    assert_eq_i(cfg.font_size, 16, "system.xun font_size")
+
+    app_raw := "theme = \"obsidian-dark\"\nfont_size = 14\n"
+    $app_cfg := core.parse_config_xun(&app_raw)
+    if app_cfg.locale.len == 0 { app_cfg.locale = cfg.locale + "" }
+    assert_eq_s(app_cfg.theme_name, "obsidian-dark", "app override theme")
+    assert_eq_s(app_cfg.locale, "ja-JP", "inherited locale")
+    assert_eq_i(app_cfg.font_size, 14, "app override font_size")
+
+    // 3. Shared asset lookup sanity
+    raw_font := plat.platform_read_asset_bytes("font.ttf")
+    if raw_font.len <= 500 {
+        eprintln("FAIL: expected font.ttf from shared assets or OS fallback")
+        <<< 1
+    }
+
+    println("PASS: app_test (i18n invariants + 3-layer config cascade + shared assets)")
+    << 0
+}

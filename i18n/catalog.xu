@@ -1,0 +1,223 @@
+@folio/i18n
+
+core #folio/core
+
+pub fn lang_idx(loc &string) int {
+    if core.starts_with(loc, "zh") { << 1 }
+    if core.starts_with(loc, "ja") { << 2 }
+    << 0
+}
+
+pub fn tr_loc_str(loc &string, key string) string {
+    l := lang_idx(loc)
+    if key == "folio.title" {
+        if l == 1 { << "归藏" }
+        << "Folio"
+    }
+    if key == "folio.subtitle" {
+        if l == 1 { << "文件资源管理器 · 标签 · 极速检索" }
+        if l == 2 { << "ファイル管理 · タグ · 高速検索" }
+        << "File Explorer · Tags · Quick Search"
+    }
+    if key == "folio.glance" {
+        if l == 1 { << "览微预览" }
+        if l == 2 { << "Glance プレビュー" }
+        << "Glance Preview"
+    }
+    if key == "folio.favorites" {
+        if l == 1 { << "常用位置" }
+        if l == 2 { << "よく使う項目" }
+        << "Favorites"
+    }
+    if key == "folio.sect.all" {
+        if l == 1 { << "全部文件" }
+        if l == 2 { << "すべて" }
+        << "All Files"
+    }
+    if key == "folio.recent" {
+        if l == 1 { << "最近修改" }
+        if l == 2 { << "最近" }
+        << "Recent"
+    }
+    if key == "folio.tags" {
+        if l == 1 { << "标签" }
+        if l == 2 { << "タグ" }
+        << "Tags"
+    }
+    if key == "folio.volumes" {
+        if l == 1 { << "存储卷与索引" }
+        if l == 2 { << "ボリュームと索引" }
+        << "Volumes & Index"
+    }
+    if key == "folio.search_ph" {
+        if l == 1 { << "搜索文件、#标签、ext:xu、size:>1mb..." }
+        if l == 2 { << "検索 #タグ ext:xu size:>1mb..." }
+        << "Search files, #tag, ext:xu, size:>1mb..."
+    }
+    if key == "folio.locator_ph" {
+        if l == 1 { << "全局极速定位（支持 #标签 / ext: / kind: / content:）..." }
+        if l == 2 { << "クイック検索 (#タグ / ext: / kind: / content:)..." }
+        << "Quick locate (#tag, ext:, kind:, size:, mtime:, content:)..."
+    }
+    if key == "folio.locator_title" {
+        if l == 1 { << "极速定位" }
+        if l == 2 { << "クイック検索" }
+        << "Quick Locate"
+    }
+    if key == "folio.sort_name" {
+        if l == 1 { << "名称" }
+        if l == 2 { << "名前" }
+        << "Name"
+    }
+    if key == "folio.sort_size" {
+        if l == 1 { << "大小" }
+        if l == 2 { << "サイズ" }
+        << "Size"
+    }
+    if key == "folio.sort_kind" {
+        if l == 1 { << "类型" }
+        if l == 2 { << "種類" }
+        << "Kind"
+    }
+    if key == "folio.sort_mtime" {
+        if l == 1 { << "修改时间" }
+        if l == 2 { << "更新日時" }
+        << "Modified"
+    }
+    if key == "folio.col_tags" {
+        if l == 1 { << "标签" }
+        if l == 2 { << "タグ" }
+        << "Tags"
+    }
+    if key == "folio.btn_new_file" {
+        if l == 1 { << "新建文件" }
+        if l == 2 { << "新規ファイル" }
+        << "New File"
+    }
+    if key == "folio.btn_new_dir" {
+        if l == 1 { << "新建文件夹" }
+        if l == 2 { << "新規フォルダ" }
+        << "New Folder"
+    }
+    if key == "folio.btn_new_tag" {
+        if l == 1 { << "新建标签" }
+        if l == 2 { << "新規タグ" }
+        << "New Tag"
+    }
+    if key == "folio.btn_edit_tag" {
+        if l == 1 { << "编辑标签" }
+        if l == 2 { << "タグ編集" }
+        << "Edit Tag"
+    }
+    if key == "folio.btn_refresh" {
+        if l == 1 { << "刷新" }
+        if l == 2 { << "更新" }
+        << "Refresh"
+    }
+    if key == "folio.btn_reindex" {
+        if l == 1 { << "重建索引" }
+        if l == 2 { << "再構築" }
+        << "Reindex"
+    }
+    if key == "folio.btn_add_root" {
+        if l == 1 { << "+ 目录" }
+        if l == 2 { << "+ 追加" }
+        << "+ Root"
+    }
+    if key == "folio.btn_theme" {
+        if l == 1 { << "主题" }
+        if l == 2 { << "テーマ" }
+        << "Theme"
+    }
+    if key == "folio.btn_open" {
+        if l == 1 { << "打开" }
+        if l == 2 { << "開く" }
+        << "Open"
+    }
+    if key == "folio.btn_reveal" {
+        if l == 1 { << "定位" }
+        if l == 2 { << "表示" }
+        << "Reveal"
+    }
+    if key == "folio.btn_rename" {
+        if l == 1 { << "重命名" }
+        if l == 2 { << "名前変更" }
+        << "Rename"
+    }
+    if key == "folio.btn_delete" {
+        if l == 1 { << "删除" }
+        if l == 2 { << "削除" }
+        << "Delete"
+    }
+    if key == "folio.btn_run" {
+        if l == 1 { << "运行" }
+        if l == 2 { << "実行" }
+        << "Run"
+    }
+    if key == "folio.btn_copy_path" {
+        if l == 1 { << "复制路径" }
+        if l == 2 { << "パスをコピー" }
+        << "Copy Path"
+    }
+    if key == "folio.btn_save" {
+        if l == 1 { << "保存" }
+        if l == 2 { << "保存" }
+        << "Save"
+    }
+    if key == "folio.btn_cancel" {
+        if l == 1 { << "取消" }
+        if l == 2 { << "キャンセル" }
+        << "Cancel"
+    }
+    if key == "folio.btn_create" {
+        if l == 1 { << "创建" }
+        if l == 2 { << "作成" }
+        << "Create"
+    }
+    if key == "folio.btn_clear" {
+        if l == 1 { << "清空" }
+        if l == 2 { << "クリア" }
+        << "Clear"
+    }
+    if key == "folio.btn_close" {
+        if l == 1 { << "返回轩窗 (Esc)" }
+        if l == 2 { << "Lattice へ戻る (Esc)" }
+        << "Lattice (Esc)"
+    }
+    if key == "folio.scope_dir" {
+        if l == 1 { << "当前" }
+        if l == 2 { << "フォルダ" }
+        << "Folder"
+    }
+    if key == "folio.scope_all" {
+        if l == 1 { << "全局" }
+        if l == 2 { << "全体" }
+        << "All DB"
+    }
+    if key == "folio.no_results" {
+        if l == 1 { << "没有匹配的文件" }
+        if l == 2 { << "一致するファイルはありません" }
+        << "No matching items"
+    }
+    if key == "folio.status_ready" {
+        if l == 1 { << "Cmd+K 极速定位 · / 搜索 · T 标签 · F2 重命名 · S 排序" }
+        if l == 2 { << "Cmd+K クイック検索 · / 検索 · T タグ · F2 名前変更 · S 並替" }
+        << "Cmd+K Locate · / Search · T Tags · F2 Rename · S Sort"
+    }
+    if key == "folio.no_tags" {
+        if l == 1 { << "暂无标签" }
+        if l == 2 { << "タグなし" }
+        << "No tags yet"
+    }
+    if key == "folio.confirm_del" {
+        if l == 1 { << "确认删除以下项目？" }
+        if l == 2 { << "次の項目を削除しますか？" }
+        << "Delete selected item?"
+    }
+    if key == "folio.indexing" {
+        if l == 1 { << "索引中..." }
+        if l == 2 { << "索引中..." }
+        << "Indexing..."
+    }
+    << key
+}

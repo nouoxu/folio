@@ -1,0 +1,196 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+store #folio/store
+#strings
+#time
+
+pub fn (a $&FolioApp) sync_tags_from_db() {
+    tags := a.db.list_tags()
+    a.engine.sync_tags_list(&tags)
+}
+
+pub fn (a $&FolioApp) create_new_tag(name string, color_rgb int) int {
+    clean := strings.trim_space(&name)
+    if clean.len == 0 { << -1 }
+    tid := a.db.create_tag(clean + "", color_rgb)
+    if tid > 0 {
+        a.sync_tags_from_db()
+        a.set_toast("#" + clean + " created", int(time.now() / 1000000))
+    }
+    << tid
+}
+
+pub fn (a $&FolioApp) update_existing_tag(tag_id int, name string, color_rgb int) bool {
+    clean := strings.trim_space(&name)
+    if clean.len == 0 || tag_id <= 0 { << false }
+    ok := a.db.update_tag(tag_id, clean + "", color_rgb)
+    if ok {
+        a.sync_tags_from_db()
+        a.set_toast("#" + clean + " updated", int(time.now() / 1000000))
+    }
+    << ok
+}
+
+pub fn (a $&FolioApp) delete_existing_tag(tag_id int) bool {
+    if tag_id <= 0 { << false }
+    ok := a.db.delete_tag(tag_id)
+    if ok {
+        // Strip deleted tag from all tabs & docs
+        for ti in 0:a.tabs.len {
+            $nt := []int{}
+            for j in 0:a.tabs[ti].active_tag_ids.len {
+                if a.tabs[ti].active_tag_ids[j] != tag_id {
+                    nt.push(a.tabs[ti].active_tag_ids[j])
+                }
+            }
+            a.tabs[ti].active_tag_ids = nt
+        }
+        for di in 0:a.engine.docs.len {
+            $dt := []int{}
+            for j in 0:a.engine.docs[di].tag_ids.len {
+                if a.engine.docs[di].tag_ids[j] != tag_id {
+                    dt.push(a.engine.docs[di].tag_ids[j])
+                }
+            }
+            a.engine.docs[di].tag_ids = dt
+        }
+        a.sync_tags_from_db()
+        a.reload_view()
+    }
+    << ok
+}
+
+pub fn (a $&FolioApp) ensure_path_indexed(path &string) {
+    if a.engine.find_doc_id(path) >= 0 { << }
+    $ok := false
+    m := plat.fs_stat_meta(path, $&ok)
+    if !ok { << }
+    ent := store.IndexedEntry{
+        id: 0,
+        root_id: 0,
+        path: m.path + "",
+        parent_dir: m.parent_dir + "",
+        name: m.name + "",
+        name_lower: core.to_lower_ascii(&m.name),
+        ext: m.ext + "",
+        kind: core.detect_file_kind(&m.name, m.is_dir),
+        is_dir: m.is_dir,
+        size: m.size,
+        mtime_ns: m.mtime_ns,
+        mode: m.mode,
+        ino: m.ino,
+        gen: 1
+    }
+    a.db.upsert_single_entry(&ent)
+    _ := a.engine.upsert_entry(&ent)
+}
+
+pub fn (a $&FolioApp) toggle_tag_on_selection(tag_id int) {
+    paths := a.active_selection_paths()
+    if paths.len == 0 || tag_id <= 0 { << }
+    // If all selected items already have the tag, detach; otherwise attach to all.
+    $all_have := true
+    for i in 0:paths.len {
+        etags := a.engine.entry_tags(&paths[i])
+        $has := false
+        for j in 0:etags.len {
+            if etags[j] == tag_id {
+                has = true
+                <-
+            }
+        }
+        if !has {
+            all_have = false
+            <-
+        }
+    }
+    for i in 0:paths.len {
+        p := paths[i]
+        if all_have {
+            _ := a.db.detach_tag(p + "", tag_id)
+            _ := a.engine.detach_tag(&p, tag_id)
+        } else {
+            a.ensure_path_indexed(&p)
+            $ino := 0
+            did := a.engine.find_doc_id(&p)
+            if did >= 0 { ino = a.engine.docs[did].ino }
+            _ := a.db.attach_tag(p + "", tag_id, ino)
+            _ := a.engine.attach_tag(&p, tag_id)
+        }
+    }
+    a.sync_row_tags_from_engine()
+    td := a.tag_by_id(tag_id)
+    verb := core.sel_s(all_have, "Removed #", "Tagged #")
+    a.set_toast(verb + td.name + " (" + str(paths.len) + ")", int(time.now() / 1000000))
+    if a.cur_tab().active_tag_ids.len > 0 && all_have {
+        a.reload_view()
+    }
+}
+
+pub fn (a $&FolioApp) toggle_sidebar_tag_filter(tag_id int, multi bool) {
+    t := a.cur_tab_mut()
+    if multi {
+        $found := false
+        $nt := []int{}
+        for i in 0:t.active_tag_ids.len {
+            if t.active_tag_ids[i] == tag_id { found = true }
+            else { nt.push(t.active_tag_ids[i]) }
+        }
+        if !found { nt.push(tag_id) }
+        t.active_tag_ids = nt
+    } else {
+        if t.active_tag_ids.len == 1 && t.active_tag_ids[0] == tag_id {
+            t.active_tag_ids = []int{}
+            t.mode = TAB_MODE_DIR
+        } else {
+            t.active_tag_ids = [tag_id]
+            t.mode = TAB_MODE_TAG
+        }
+    }
+    if t.active_tag_ids.len > 0 {
+        t.mode = TAB_MODE_TAG
+        t.search_global = true
+    } else if t.mode == TAB_MODE_TAG {
+        t.mode = TAB_MODE_DIR
+        t.search_global = false
+    }
+    t.scroll = 0
+    t.sel_idx = 0
+    a.reload_view()
+}
+
+pub fn (a $&FolioApp) sync_row_tags_from_engine() {
+    for i in 0:a.rows.len {
+        a.rows[i].tag_ids = a.engine.entry_tags(&a.rows[i].path)
+    }
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) open_new_tag_modal() {
+    a.modal = MODAL_NEW_TAG
+    a.modal_input = ""
+    a.modal_tag_id = 0
+    a.modal_color_idx = a.engine.tags.len % 8
+    a.search_focused = false
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) open_edit_tag_modal(tag_id int) {
+    td := a.tag_by_id(tag_id)
+    if td.id <= 0 { << }
+    a.modal = MODAL_EDIT_TAG
+    a.modal_input = td.name + ""
+    a.modal_tag_id = td.id
+    cols := core.tag_palette_colors()
+    a.modal_color_idx = 0
+    for i in 0:cols.len {
+        if cols[i] == td.color_rgb {
+            a.modal_color_idx = i
+            <-
+        }
+    }
+    a.search_focused = false
+    a.needs_full_redraw = true
+}

@@ -1,0 +1,82 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+idx #folio/index
+
+pub struct FolioLayout {
+    pub win_w int
+    pub win_h int
+    pub titlebar core.Rect
+    pub toolbar core.Rect
+    pub sidebar core.Rect
+    pub chips_bar core.Rect
+    pub main_pane core.Rect
+    pub inspector core.Rect
+    pub statusbar core.Rect
+    pub search_box core.Rect
+    pub scope_btn core.Rect
+    pub path_bar core.Rect
+    pub list_hdr_y int
+    pub list_row_h int
+    pub list_body_y int
+    pub list_vis_rows int
+    pub ctrl_strip_w int
+}
+
+pub fn compute_layout(app &FolioApp) FolioLayout {
+    w := core.max_i(640, app.width)
+    h := core.max_i(420, app.height)
+    tb_h := core.TITLEBAR_H
+    tl_h := core.TOOLBAR_H
+    sb_h := core.STATUSBAR_H
+    body_y := tb_h + tl_h
+    body_h := core.max_i(120, h - body_y - sb_h)
+
+    sw := core.sel_i(app.cfg.show_sidebar, core.clamp_i(core.SIDEBAR_DEF_W, 180, w / 4), 0)
+    iw := core.sel_i(app.cfg.show_inspector, core.clamp_i(core.INSPECTOR_DEF_W, 240, w / 3), 0)
+    main_x := sw
+    main_w := core.max_i(260, w - sw - iw)
+
+    t := app.cur_tab()
+    pq := idx.parse_query(&t.search_q)
+    chips := idx.query_describe_chips(&pq)
+    has_chips := chips.len > 0 || t.active_tag_ids.len > 0
+    chips_h := core.sel_i(has_chips, 32, 0)
+
+    list_hdr_y := body_y + chips_h
+    list_body_y := list_hdr_y + 30
+    row_h := core.sel_i(t.search_q.len > 0 || t.mode != TAB_MODE_DIR, 38, 32)
+    vis_rows := core.max_i(1, (body_y + body_h - list_body_y) / row_h)
+
+    // Minimalist toolbar geometry:
+    // Left: back(26) fwd(26) up(26) -> x=12..94
+    // Right: list(26) grid(26) new_dir(26) tag(26) -> 126px
+    right_tools_w := 126
+    show_scope := t.search_q.len > 0 || t.search_global
+    scope_w := core.sel_i(show_scope, 46, 0)
+    srch_w := core.clamp_i(w / 4, 210, 300)
+    srch_x := core.max_i(260, w - right_tools_w - srch_w - 10)
+    path_x := 104
+    path_w := core.max_i(120, srch_x - path_x - 10)
+
+    << FolioLayout{
+        win_w: w,
+        win_h: h,
+        titlebar: core.Rect{x: 0, y: 0, w: w, h: tb_h},
+        toolbar: core.Rect{x: 0, y: tb_h, w: w, h: tl_h},
+        sidebar: core.Rect{x: 0, y: body_y, w: sw, h: body_h},
+        chips_bar: core.Rect{x: main_x, y: body_y, w: main_w, h: chips_h},
+        main_pane: core.Rect{x: main_x, y: list_hdr_y, w: main_w, h: core.max_i(60, body_h - chips_h)},
+        inspector: core.Rect{x: main_x + main_w, y: body_y, w: iw, h: body_h},
+        statusbar: core.Rect{x: 0, y: h - sb_h, w: w, h: sb_h},
+        search_box: core.Rect{x: srch_x, y: tb_h + 6, w: srch_w - scope_w - core.sel_i(show_scope, 4, 0), h: 28},
+        scope_btn: core.Rect{x: srch_x + srch_w - scope_w, y: tb_h + 6, w: scope_w, h: 28},
+        path_bar: core.Rect{x: path_x, y: tb_h + 6, w: path_w, h: 28},
+        list_hdr_y: list_hdr_y,
+        list_row_h: row_h,
+        list_body_y: list_body_y,
+        list_vis_rows: vis_rows,
+        ctrl_strip_w: plat.win_ctrl_strip_width(&app.win_pol)
+    }
+}

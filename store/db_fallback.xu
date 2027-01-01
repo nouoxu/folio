@@ -1,0 +1,433 @@
+@folio/store
+
+core #folio/core
+plat #folio/platform
+#strings
+
+// Shared pure-Xu in-memory mirror (+ optional atomic XUN snapshot file when SQLite is unavailable).
+pub struct MemStore {
+    pub snap_path string
+    pub persist bool
+    pub next_root_id int
+    pub next_tag_id int
+    pub next_entry_id int
+    pub tags_seeded bool
+    pub roots []IndexedRoot
+    pub entries []IndexedEntry
+    pub dir_mtimes []DirMtimeRec
+    pub dir_root_ids []int
+    pub dir_gens []int
+    pub tags []TagDef
+    pub file_tags []FileTagLink
+    pub frecency []FrecencyRec
+}
+
+pub fn mem_store_new(snap_path string, persist bool) MemStore {
+    $m := MemStore{
+        snap_path: snap_path + "",
+        persist: persist,
+        next_root_id: 1,
+        next_tag_id: 1,
+        next_entry_id: 1,
+        tags_seeded: false,
+        roots: []IndexedRoot{},
+        entries: []IndexedEntry{},
+        dir_mtimes: []DirMtimeRec{},
+        dir_root_ids: []int{},
+        dir_gens: []int{},
+        tags: []TagDef{},
+        file_tags: []FileTagLink{},
+        frecency: []FrecencyRec{}
+    }
+    if persist && snap_path.len > 0 {
+        m.load_snapshot()
+    }
+    if !m.tags_seeded {
+        presets := default_tag_presets()
+        for i in 0:presets.len {
+            _ := m.create_tag(presets[i].name + "", presets[i].color_rgb)
+        }
+        m.tags_seeded = true
+        if persist { m.save_snapshot() }
+    }
+    << m
+}
+
+fn mem_esc(s &string) string {
+    $sb := strings.builder()
+    for i in 0:s.len {
+        c := (*s)[i] & 255
+        if c == 9 { sb.write_str("\\t") }
+        else if c == 10 { sb.write_str("\\n") }
+        else if c == 13 { sb.write_str("\\r") }
+        else if c == 92 { sb.write_str("\\\\") }
+        else { sb.write_byte(c) }
+    }
+    << sb.text()
+}
+
+fn mem_unesc(s &string) string {
+    $sb := strings.builder()
+    $i := 0
+    while i < s.len {
+        c := (*s)[i] & 255
+        if c == 92 && i + 1 < s.len {
+            n := (*s)[i + 1] & 255
+            if n == 116 { sb.write_byte(9) }
+            else if n == 110 { sb.write_byte(10) }
+            else if n == 114 { sb.write_byte(13) }
+            else if n == 92 { sb.write_byte(92) }
+            else { sb.write_byte(n) }
+            i += 2
+        } else {
+            sb.write_byte(c)
+            i += 1
+        }
+    }
+    << sb.text()
+}
+
+pub fn (m $&MemStore) load_snapshot() {
+    raw := plat.try_read(m.snap_path + "", "")
+    if raw.len == 0 { << }
+    lines := strings.split(&raw, "\n")
+    for i in 0:lines.len {
+        ln := strings.trim_space(&lines[i])
+        if ln.len == 0 { -> }
+        parts := strings.split(&ln, "\t")
+        if parts.len < 2 { -> }
+        tag := parts[0]
+        if tag == "M" && parts[1] == "seeded" {
+            m.tags_seeded = true
+        } else if tag == "T" && parts.len >= 5 {
+            id := core.parse_int_def(&parts[1], 0)
+            col := core.parse_int_def(&parts[3], core.TAG_COLOR_SKY)
+            ord := core.parse_int_def(&parts[4], 0)
+            nm := mem_unesc(&parts[2])
+            if id > 0 && nm.len > 0 {
+                m.tags.push(TagDef{id: id, name: nm, color_rgb: col, sort_order: ord, file_count: 0})
+                if id >= m.next_tag_id { m.next_tag_id = id + 1 }
+            }
+        } else if tag == "FT" && parts.len >= 5 {
+            p := mem_unesc(&parts[1])
+            tid := core.parse_int_def(&parts[2], 0)
+            ino := core.parse_int_def(&parts[3], 0)
+            tms := core.parse_int_def(&parts[4], 0)
+            if p.len > 0 && tid > 0 {
+                m.file_tags.push(FileTagLink{path: p, tag_id: tid, ino: ino, tagged_ms: tms})
+            }
+        } else if tag == "R" && parts.len >= 6 {
+            id := core.parse_int_def(&parts[1], 0)
+            p := mem_unesc(&parts[2])
+            en := parts[3] == "1"
+            lm := core.parse_int_def(&parts[4], 0)
+            fc := core.parse_int_def(&parts[5], 0)
+            if id > 0 && p.len > 0 {
+                m.roots.push(IndexedRoot{id: id, path: p, enabled: en, last_scan_ms: lm, file_count: fc, watch: true})
+                if id >= m.next_root_id { m.next_root_id = id + 1 }
+            }
+        } else if tag == "E" && parts.len >= 12 {
+            id := core.parse_int_def(&parts[1], 0)
+            rid := core.parse_int_def(&parts[2], 0)
+            p := mem_unesc(&parts[3])
+            par := mem_unesc(&parts[4])
+            nm := mem_unesc(&parts[5])
+            ext := mem_unesc(&parts[6])
+            kind := core.parse_int_def(&parts[7], core.KIND_BINARY)
+            is_d := parts[8] == "1"
+            sz := core.parse_int_def(&parts[9], 0)
+            mt := core.parse_int_def(&parts[10], 0)
+            ino := core.parse_int_def(&parts[11], 0)
+            if p.len > 0 {
+                m.entries.push(IndexedEntry{
+                    id: id, root_id: rid, path: p, parent_dir: par,
+                    name: nm, name_lower: core.to_lower_ascii(&nm), ext: ext,
+                    kind: kind, is_dir: is_d, size: sz, mtime_ns: mt, mode: 0, ino: ino, gen: 1
+                })
+                if id >= m.next_entry_id { m.next_entry_id = id + 1 }
+            }
+        } else if tag == "F" && parts.len >= 4 {
+            p := mem_unesc(&parts[1])
+            oc := core.parse_int_def(&parts[2], 0)
+            lm := core.parse_int_def(&parts[3], 0)
+            if p.len > 0 { m.frecency.push(FrecencyRec{path: p, open_count: oc, last_open_ms: lm}) }
+        }
+    }
+}
+
+pub fn (m &MemStore) save_snapshot() {
+    if !m.persist || m.snap_path.len == 0 { << }
+    _ := plat.platform_ensure_dir(plat.plat_parent_dir(&m.snap_path))
+    $sb := strings.builder()
+    if m.tags_seeded { sb.write_str("M\tseeded\n") }
+    for i in 0:m.tags.len {
+        t := &m.tags[i]
+        sb.write_str("T\t" + str(t.id) + "\t" + mem_esc(&t.name) + "\t" + str(t.color_rgb) + "\t" + str(t.sort_order) + "\n")
+    }
+    for i in 0:m.file_tags.len {
+        ft := &m.file_tags[i]
+        sb.write_str("FT\t" + mem_esc(&ft.path) + "\t" + str(ft.tag_id) + "\t" + str(ft.ino) + "\t" + str(ft.tagged_ms) + "\n")
+    }
+    for i in 0:m.roots.len {
+        r := &m.roots[i]
+        sb.write_str("R\t" + str(r.id) + "\t" + mem_esc(&r.path) + "\t" + core.sel_s(r.enabled, "1", "0") + "\t" + str(r.last_scan_ms) + "\t" + str(r.file_count) + "\n")
+    }
+    for i in 0:m.entries.len {
+        e := &m.entries[i]
+        sb.write_str("E\t" + str(e.id) + "\t" + str(e.root_id) + "\t" + mem_esc(&e.path) + "\t" + mem_esc(&e.parent_dir) + "\t" + mem_esc(&e.name) + "\t" + mem_esc(&e.ext) + "\t" + str(e.kind) + "\t" + core.sel_s(e.is_dir, "1", "0") + "\t" + str(e.size) + "\t" + str(e.mtime_ns) + "\t" + str(e.ino) + "\n")
+    }
+    for i in 0:m.frecency.len {
+        f := &m.frecency[i]
+        sb.write_str("F\t" + mem_esc(&f.path) + "\t" + str(f.open_count) + "\t" + str(f.last_open_ms) + "\n")
+    }
+    _ := plat.atomic_write_file(m.snap_path + "", sb.text())
+}
+
+pub fn (m $&MemStore) ensure_root(path string) int {
+    norm := plat.plat_norm_path(&path)
+    for i in 0:m.roots.len {
+        if m.roots[i].path == norm { << m.roots[i].id }
+    }
+    id := m.next_root_id
+    m.next_root_id += 1
+    m.roots.push(IndexedRoot{id: id, path: norm, enabled: true, last_scan_ms: 0, file_count: 0, watch: true})
+    << id
+}
+
+pub fn (m $&MemStore) remove_root(root_id int) {
+    $nr := []IndexedRoot{}
+    for i in 0:m.roots.len {
+        if m.roots[i].id != root_id { nr.push(m.roots[i]) }
+    }
+    m.roots = nr
+    $ne := []IndexedEntry{}
+    for i in 0:m.entries.len {
+        if m.entries[i].root_id != root_id { ne.push(m.entries[i]) }
+    }
+    m.entries = ne
+}
+
+pub fn (m $&MemStore) update_root_scan_meta(root_id int, last_scan_ms int, file_count int) {
+    for i in 0:m.roots.len {
+        if m.roots[i].id == root_id {
+            m.roots[i].last_scan_ms = last_scan_ms
+            m.roots[i].file_count = file_count
+            <<
+        }
+    }
+}
+
+pub fn (m $&MemStore) upsert_single_entry(e &IndexedEntry) {
+    for i in 0:m.entries.len {
+        if m.entries[i].path == e.path {
+            m.entries[i] = IndexedEntry{
+                id: m.entries[i].id, root_id: e.root_id, path: e.path + "", parent_dir: e.parent_dir + "",
+                name: e.name + "", name_lower: e.name_lower + "", ext: e.ext + "",
+                kind: e.kind, is_dir: e.is_dir, size: e.size, mtime_ns: e.mtime_ns,
+                mode: e.mode, ino: e.ino, gen: e.gen
+            }
+            <<
+        }
+    }
+    id := m.next_entry_id
+    m.next_entry_id += 1
+    m.entries.push(IndexedEntry{
+        id: id, root_id: e.root_id, path: e.path + "", parent_dir: e.parent_dir + "",
+        name: e.name + "", name_lower: e.name_lower + "", ext: e.ext + "",
+        kind: e.kind, is_dir: e.is_dir, size: e.size, mtime_ns: e.mtime_ns,
+        mode: e.mode, ino: e.ino, gen: e.gen
+    })
+}
+
+pub fn (m $&MemStore) delete_entry_tree(path &string) {
+    pfx := (*path) + "/"
+    $ne := []IndexedEntry{}
+    for i in 0:m.entries.len {
+        if m.entries[i].path != *path && !core.starts_with(&m.entries[i].path, pfx + "") {
+            ne.push(m.entries[i])
+        }
+    }
+    m.entries = ne
+    $nft := []FileTagLink{}
+    for i in 0:m.file_tags.len {
+        if m.file_tags[i].path != *path && !core.starts_with(&m.file_tags[i].path, pfx + "") {
+            nft.push(m.file_tags[i])
+        }
+    }
+    m.file_tags = nft
+}
+
+pub fn (m $&MemStore) rename_entry_tree(old_path &string, new_path &string, new_name &string, new_parent &string) {
+    old_pfx := (*old_path) + "/"
+    for i in 0:m.entries.len {
+        if m.entries[i].path == *old_path {
+            m.entries[i].path = *new_path + ""
+            m.entries[i].name = *new_name + ""
+            m.entries[i].name_lower = core.to_lower_ascii(new_name)
+            m.entries[i].parent_dir = *new_parent + ""
+            m.entries[i].ext = core.sel_s(m.entries[i].is_dir, "", core.ext_from_name(new_name))
+        } else if core.starts_with(&m.entries[i].path, old_pfx + "") {
+            tail := m.entries[i].path[old_path.len : m.entries[i].path.len]
+            m.entries[i].path = (*new_path) + tail
+            m.entries[i].parent_dir = plat.plat_parent_dir(&m.entries[i].path)
+        }
+    }
+    for i in 0:m.file_tags.len {
+        if m.file_tags[i].path == *old_path {
+            m.file_tags[i].path = *new_path + ""
+        } else if core.starts_with(&m.file_tags[i].path, old_pfx + "") {
+            tail := m.file_tags[i].path[old_path.len : m.file_tags[i].path.len]
+            m.file_tags[i].path = (*new_path) + tail
+        }
+    }
+    for i in 0:m.frecency.len {
+        if m.frecency[i].path == *old_path {
+            m.frecency[i].path = *new_path + ""
+        }
+    }
+}
+
+pub fn (m $&MemStore) prune_stale_entries(root_id int, gen int) {
+    $ne := []IndexedEntry{}
+    for i in 0:m.entries.len {
+        if !(m.entries[i].root_id == root_id && m.entries[i].gen < gen) {
+            ne.push(m.entries[i])
+        }
+    }
+    m.entries = ne
+}
+
+pub fn (m &MemStore) list_tags() []TagDef {
+    $out := []TagDef{}
+    for i in 0:m.tags.len {
+        t := m.tags[i]
+        $cnt := 0
+        for j in 0:m.file_tags.len {
+            if m.file_tags[j].tag_id == t.id { cnt += 1 }
+        }
+        out.push(TagDef{id: t.id, name: t.name + "", color_rgb: t.color_rgb, sort_order: t.sort_order, file_count: cnt})
+    }
+    << out
+}
+
+pub fn (m $&MemStore) create_tag(name string, color_rgb int) int {
+    clean := strings.trim_space(&name)
+    if clean.len == 0 { << -1 }
+    clow := core.to_lower_ascii(&clean)
+    for i in 0:m.tags.len {
+        if core.to_lower_ascii(&m.tags[i].name) == clow { << m.tags[i].id }
+    }
+    id := m.next_tag_id
+    m.next_tag_id += 1
+    m.tags.push(TagDef{id: id, name: clean, color_rgb: color_rgb, sort_order: m.tags.len + 1, file_count: 0})
+    << id
+}
+
+pub fn (m $&MemStore) update_tag(tag_id int, name string, color_rgb int) bool {
+    clean := strings.trim_space(&name)
+    if clean.len == 0 { << false }
+    for i in 0:m.tags.len {
+        if m.tags[i].id == tag_id {
+            m.tags[i].name = clean
+            m.tags[i].color_rgb = color_rgb
+            << true
+        }
+    }
+    << false
+}
+
+pub fn (m $&MemStore) delete_tag(tag_id int) bool {
+    $nt := []TagDef{}
+    $found := false
+    for i in 0:m.tags.len {
+        if m.tags[i].id == tag_id { found = true }
+        else { nt.push(m.tags[i]) }
+    }
+    m.tags = nt
+    $nft := []FileTagLink{}
+    for i in 0:m.file_tags.len {
+        if m.file_tags[i].tag_id != tag_id { nft.push(m.file_tags[i]) }
+    }
+    m.file_tags = nft
+    << found
+}
+
+pub fn (m $&MemStore) attach_tag(path string, tag_id int, ino int, tagged_ms int) bool {
+    if path.len == 0 || tag_id <= 0 { << false }
+    for i in 0:m.file_tags.len {
+        if m.file_tags[i].path == path && m.file_tags[i].tag_id == tag_id {
+            if ino > 0 { m.file_tags[i].ino = ino }
+            << true
+        }
+    }
+    m.file_tags.push(FileTagLink{path: path, tag_id: tag_id, ino: ino, tagged_ms: tagged_ms})
+    << true
+}
+
+pub fn (m $&MemStore) detach_tag(path string, tag_id int) bool {
+    $nft := []FileTagLink{}
+    $removed := false
+    for i in 0:m.file_tags.len {
+        if m.file_tags[i].path == path && m.file_tags[i].tag_id == tag_id { removed = true }
+        else { nft.push(m.file_tags[i]) }
+    }
+    m.file_tags = nft
+    << removed
+}
+
+pub fn (m $&MemStore) record_open(path string, now_ms int) {
+    for i in 0:m.frecency.len {
+        if m.frecency[i].path == path {
+            m.frecency[i].open_count += 1
+            m.frecency[i].last_open_ms = now_ms
+            <<
+        }
+    }
+    m.frecency.push(FrecencyRec{path: path, open_count: 1, last_open_ms: now_ms})
+}
+
+pub fn (m $&MemStore) reconcile_moved_tags(root_id int) {
+    for i in 0:m.file_tags.len {
+        ino := m.file_tags[i].ino
+        if ino <= 0 { -> }
+        $exists := false
+        $matched_path := ""
+        for j in 0:m.entries.len {
+            if m.entries[j].path == m.file_tags[i].path {
+                exists = true
+                <-
+            }
+            if m.entries[j].root_id == root_id && m.entries[j].ino == ino && matched_path.len == 0 {
+                matched_path = m.entries[j].path + ""
+            }
+        }
+        if !exists && matched_path.len > 0 {
+            m.file_tags[i].path = matched_path
+        }
+    }
+}
+
+pub fn (m &MemStore) stats(backend string, db_path string) DbStats {
+    $dirs := 0
+    for i in 0:m.entries.len {
+        if m.entries[i].is_dir { dirs += 1 }
+    }
+    $last_ms := 0
+    for i in 0:m.roots.len {
+        if m.roots[i].last_scan_ms > last_ms { last_ms = m.roots[i].last_scan_ms }
+    }
+    << DbStats{
+        backend: backend,
+        db_path: db_path,
+        db_bytes: core.sel_i(m.persist, core.max_i(0, plat.fs_stat_size(&m.snap_path)), 0),
+        total_entries: m.entries.len,
+        total_dirs: dirs,
+        total_roots: m.roots.len,
+        total_tags: m.tags.len,
+        total_tagged_links: m.file_tags.len,
+        last_scan_ms: last_ms,
+        wal_mode: false,
+        trigram_count: 0,
+        wal_ops: 0
+    }
+}

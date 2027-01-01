@@ -1,0 +1,140 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+rend #folio/render
+
+pub fn dialog_modal_rect(app &FolioApp) core.Rect {
+    mw := 420
+    mh := core.sel_i(app.modal == MODAL_NEW_TAG || app.modal == MODAL_EDIT_TAG, 206, 156)
+    << core.Rect{x: (app.width - mw) / 2, y: (app.height - mh) / 2, w: mw, h: mh}
+}
+
+pub fn render_active_modal(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    if app.modal == MODAL_NONE { << }
+    if app.modal == MODAL_LOCATOR {
+        render_locator_modal(app, raster, fonts)
+        <<
+    }
+    if app.modal == MODAL_ABOUT {
+        render_about_modal(app, raster, fonts)
+        <<
+    }
+    if app.modal == MODAL_SPONSOR {
+        render_sponsor_modal(app, raster, fonts)
+        <<
+    }
+    if app.modal == MODAL_QUICKLOOK {
+        render_quicklook_modal(app, raster, fonts)
+        <<
+    }
+    r := dialog_modal_rect(app)
+    th := &app.theme
+    raster.fill_rect_alpha(0, 0, app.width, app.height, 0x000000, 140)
+    raster.fill_rounded_rect(r.x + 3, r.y + 6, r.w, r.h, 12, 0x000000)
+    raster.fill_rounded_rect(r.x, r.y, r.w, r.h, 10, th.elevated_bg)
+    raster.draw_rounded_border(r.x, r.y, r.w, r.h, 10, th.border_rgb)
+
+    $title := ""
+    $ok_lbl := tr(app, "folio.btn_save")
+    if app.modal == MODAL_NEW_TAG {
+        title = tr(app, "folio.btn_new_tag")
+        ok_lbl = tr(app, "folio.btn_create")
+    }
+    else if app.modal == MODAL_EDIT_TAG { title = tr(app, "folio.btn_edit_tag") }
+    else if app.modal == MODAL_RENAME { title = tr(app, "folio.btn_rename") }
+    else if app.modal == MODAL_NEW_FILE {
+        title = tr(app, "folio.btn_new_file")
+        ok_lbl = tr(app, "folio.btn_create")
+    }
+    else if app.modal == MODAL_NEW_DIR {
+        title = tr(app, "folio.btn_new_dir")
+        ok_lbl = tr(app, "folio.btn_create")
+    }
+    else if app.modal == MODAL_CONFIRM_DEL {
+        title = tr(app, "folio.confirm_del")
+        ok_lbl = tr(app, "folio.btn_delete")
+    }
+    else if app.modal == MODAL_ADD_ROOT {
+        title = tr(app, "folio.btn_add_root")
+        ok_lbl = tr(app, "folio.btn_create")
+    }
+
+    _ := fonts.draw_ui_text_cy(raster, r.x + 18, r.y + 12, 26, 13.5, th.fg_rgb, 255, true, &title, r.x + 16, r.y + 10, r.x + r.w - 16, r.y + 42)
+
+    if app.modal == MODAL_CONFIRM_DEL {
+        tgt := core.utf8_truncate_chars(&app.modal_target, 48)
+        _ := fonts.draw_mono_text_cy(raster, r.x + 18, r.y + 52, 28, 11.4, th.danger_rgb, 255, false, &tgt, r.x + 16, r.y + 48, r.x + r.w - 16, r.y + 84)
+    } else {
+        raster.fill_rounded_rect(r.x + 18, r.y + 48, r.w - 36, 34, 6, th.canvas_bg)
+        raster.draw_rounded_border(r.x + 18, r.y + 48, r.w - 36, 34, 6, th.accent_rgb)
+        itxt := app.modal_input + "_"
+        _ := fonts.draw_mono_text_cy(raster, r.x + 28, r.y + 48, 34, 12.2, th.fg_rgb, 255, false, &itxt, r.x + 24, r.y + 48, r.x + r.w - 24, r.y + 82)
+    }
+
+    if app.modal == MODAL_NEW_TAG || app.modal == MODAL_EDIT_TAG {
+        cols := core.tag_palette_colors()
+        $cx := r.x + 22
+        cy := r.y + 98
+        for ci in 0:cols.len {
+            is_sel := ci == app.modal_color_idx
+            raster.fill_circle(cx + 12, cy + 12, core.sel_i(is_sel, 12, 10), cols[ci])
+            if is_sel {
+                raster.draw_rounded_border(cx - 2, cy - 2, 28, 28, 14, th.fg_rgb)
+            }
+            cx += 38
+        }
+    }
+
+    by := r.y + r.h - 46
+    if app.modal == MODAL_EDIT_TAG {
+        draw_button_box(raster, fonts, th, r.x + 18, by, 72, 30, 6, tr(app, "folio.btn_delete"), false, core.rect_contains(r.x + 18, by, 72, 30, app.hover_x, app.hover_y), false)
+    }
+    draw_button_box(raster, fonts, th, r.x + r.w - 178, by, 76, 30, 6, tr(app, "folio.btn_cancel"), false, core.rect_contains(r.x + r.w - 178, by, 76, 30, app.hover_x, app.hover_y), false)
+    draw_button_box(raster, fonts, th, r.x + r.w - 94, by, 76, 30, 6, ok_lbl, false, core.rect_contains(r.x + r.w - 94, by, 76, 30, app.hover_x, app.hover_y), true)
+}
+
+pub fn render_ctx_menu(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    if !app.ctx_open || app.ctx_items.len == 0 { << }
+    th := &app.theme
+    mw := 204
+    ih := 26
+    mh := app.ctx_items.len * ih + 12
+    mx := core.clamp_i(app.ctx_x, 8, app.width - mw - 8)
+    my := core.clamp_i(app.ctx_y, 8, app.height - mh - 8)
+    raster.fill_rounded_rect(mx + 2, my + 4, mw, mh, 8, 0x000000)
+    raster.fill_rounded_rect(mx, my, mw, mh, 8, th.elevated_bg)
+    raster.draw_rounded_border(mx, my, mw, mh, 8, th.border_rgb)
+    for i in 0:app.ctx_items.len {
+        it := &app.ctx_items[i]
+        ry := my + 6 + i * ih
+        hov := core.rect_contains(mx + 4, ry, mw - 8, ih, app.hover_x, app.hover_y)
+        if hov {
+            raster.fill_rounded_rect(mx + 4, ry, mw - 8, ih, 5, core.blend_rgb(core.sel_i(it.danger, th.danger_rgb, th.accent_rgb), th.elevated_bg, 56))
+        }
+        fg := core.sel_i(it.danger, th.danger_rgb, th.fg_rgb)
+        _ := fonts.draw_ui_text_cy(raster, mx + 12, ry, ih, 11.4, fg, 255, false, &it.label, mx + 10, ry, mx + mw - 56, ry + ih)
+        if it.shortcut.len > 0 {
+            _ := fonts.draw_ui_text_cy(raster, mx + mw - 52, ry, ih, 10.2, th.muted_rgb, 215, false, &it.shortcut, mx + mw - 54, ry, mx + mw - 10, ry + ih)
+        }
+        if it.sep_after {
+            raster.fill_rect(mx + 10, ry + ih - 1, mw - 20, 1, th.border_rgb)
+        }
+    }
+}
+
+pub fn render_app(app $&FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    lay := compute_layout(app)
+    render_titlebar(app, &lay, raster, fonts)
+    render_toolbar(app, &lay, raster, fonts)
+    render_sidebar(app, &lay, raster, fonts)
+    render_main_pane(app, &lay, raster, fonts)
+    render_inspector(app, &lay, raster, fonts)
+    render_statusbar(app, &lay, raster, fonts)
+    render_ctx_menu(app, raster, fonts)
+    if app.modal == MODAL_SPONSOR { app.ensure_sponsor_qr_loaded() }
+    render_active_modal(app, raster, fonts)
+
+    render_drag_ghost(app, raster, fonts)
+    app.needs_full_redraw = false
+}

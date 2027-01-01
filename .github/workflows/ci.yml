@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: folio-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  check-and-cross:
+    name: Layering, Version & 10-Target Cross Check
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify layering DAG, version, and git hygiene
+        run: |
+          python3 scripts/check_layering.py
+          python3 scripts/check_version.py
+          python3 scripts/check_git_hygiene.py
+      - name: Cache Xu SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xu-sdk
+          key: folio-xu-sdk-linux-x64-${{ hashFiles('xu.xun') }}
+      - name: Install pinned Xu SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/install_xu_sdk.py --target linux-x64 --dest "${{ runner.temp }}/xu-sdk" --github-env
+      - name: Cross-check all 10 targets
+        run: |
+          for target in macos-arm64 macos-x64 linux-x64 linux-arm64 linux-riscv64 linux-loongarch64 windows-x64 windows-arm64 xuos-x64 xuos-arm64; do
+            echo "=== check $target ==="
+            "$XU" check --target="$target" .
+          done
+
+  build-and-test:
+    name: Build, Test & Package (${{ matrix.target }})
+    needs: check-and-cross
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            os: macos-latest
+            ext: ""
+          - target: macos-x64
+            os: macos-15-intel
+            ext: ""
+          - target: linux-x64
+            os: ubuntu-24.04
+            ext: ""
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            ext: ""
+          - target: windows-x64
+            os: windows-2022
+            ext: ".exe"
+          - target: windows-arm64
+            os: windows-11-arm
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+      - name: Python3 & MinGW toolchain setup [Windows]
+        if: runner.os == 'Windows'
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            PY_BIN="$(command -v python)"
+            cp "$PY_BIN" "$(dirname "$PY_BIN")/python3.exe"
+          fi
+          for cand in "/c/msys64/mingw64/bin" "/c/ProgramData/mingw64/mingw64/bin"; do
+            if [ -x "$cand/gcc.exe" ]; then echo "$cand" >> "$GITHUB_PATH"; break; fi
+          done
+      - name: Cache Xu SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xu-sdk
+          key: folio-xu-sdk-${{ matrix.target }}-${{ hashFiles('xu.xun') }}
+      - name: Install pinned Xu SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/install_xu_sdk.py --target "${{ matrix.target }}" --dest "${{ runner.temp }}/xu-sdk" --github-env
+      - name: Cache shared assets
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/assets
+          key: assets-0.1.0-64db6da7a008
+      - name: Install verified shared assets
+        run: |
+          ASSETS_DIR="$RUNNER_TEMP/assets"
+          if [ ! -f "$ASSETS_DIR/manifest.xun" ]; then
+            mkdir -p "$ASSETS_DIR"
+            curl -fsSL "https://github.com/nouoxu/assets/releases/download/v0.1.0/assets-0.1.0.tar.gz" -o "$RUNNER_TEMP/assets.tar.gz"
+            python3 -c 'import hashlib, pathlib, sys; h=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); assert h=="64db6da7a008d14fecb2e593a2f959bf74c532034c322e180fb2a66b394a2f3a", h' "$RUNNER_TEMP/assets.tar.gz"
+            tar -xzf "$RUNNER_TEMP/assets.tar.gz" -C "$ASSETS_DIR"
+          fi
+          echo "XU_ASSETS_DIR=$ASSETS_DIR" >> "$GITHUB_ENV"
+      - name: Build, smoke, test & package
+        run: |
+          mkdir -p build dist/staged
+          EXTRA_FLAGS=()
+          if [[ "${{ matrix.target }}" == windows-* ]]; then EXTRA_FLAGS=(--gui --icon assets/Folio.ico); fi
+          "$XU" build --target="${{ matrix.target }}" "${EXTRA_FLAGS[@]}" . -o "build/folio${{ matrix.ext }}"
+          "./build/folio${{ matrix.ext }}" --version
+          "./build/folio${{ matrix.ext }}" --smoke
+          "$XU" run tests/store_test.xu
+          "$XU" run tests/query_test.xu
+          "$XU" run tests/index_test.xu
+          "$XU" run tests/app_test.xu
+          "$XU" run tests/drag_preview_test.xu
+          case "${{ matrix.target }}" in
+            macos-*) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio" --out-dir dist/staged --archive --macos-app ;;
+            windows-*) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio.exe" --out-dir dist/staged --archive --windows-installer ;;
+            *) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio" --out-dir dist/staged --archive ;;
+          esac
+      - name: Verify Windows installer silent install & uninstall [Windows]
+        if: runner.os == 'Windows'
+        run: |
+          SETUP_EXE="$(ls dist/staged/Folio-*-${{ matrix.target }}-setup.exe | head -n 1)"
+          INST_POSIX="$RUNNER_TEMP/folio-inst"
+          INST_WIN="$(cygpath -w "$INST_POSIX")"
+          rm -rf "$INST_POSIX"
+          cp "$SETUP_EXE" "$RUNNER_TEMP/folio-setup.exe"
+          XU_SETUP_SKIP_ASSETS=1 MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/folio-setup.exe" --yes --current-user --prefix "$INST_WIN" --no-modify-path --no-shortcuts
+          test -f "$INST_POSIX/folio.exe"
+          "$INST_POSIX/folio.exe" --version
+          MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/folio-setup.exe" --uninstall --yes --prefix "$INST_WIN" --no-modify-path --no-shortcuts
+          test ! -d "$INST_POSIX"

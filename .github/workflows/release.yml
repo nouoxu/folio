@@ -1,0 +1,155 @@
+name: Release Folio
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: false
+        type: string
+      draft:
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.info.outputs.tag }}
+      source_sha: ${{ steps.info.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: info
+        run: |
+          python3 scripts/check_layering.py
+          python3 scripts/check_version.py
+          VER=$(python3 -c 'import pathlib,re; print(re.search(r"^version:\s*!ver\s+(\S+)", pathlib.Path("xu.xun").read_text(), re.M).group(1))')
+          TAG="${{ inputs.tag || github.ref_name }}"
+          [[ "$TAG" == v* ]] || TAG="v$VER"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build-native:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            os: macos-latest
+            ext: ""
+          - target: macos-x64
+            os: macos-15-intel
+            ext: ""
+          - target: linux-x64
+            os: ubuntu-24.04
+            ext: ""
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            ext: ""
+          - target: windows-x64
+            os: windows-2022
+            ext: ".exe"
+          - target: windows-arm64
+            os: windows-11-arm
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+      - name: Python3 & MinGW setup [Windows]
+        if: runner.os == 'Windows'
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            PY_BIN="$(command -v python)"
+            cp "$PY_BIN" "$(dirname "$PY_BIN")/python3.exe"
+          fi
+          for cand in "/c/msys64/mingw64/bin" "/c/ProgramData/mingw64/mingw64/bin"; do
+            if [ -x "$cand/gcc.exe" ]; then echo "$cand" >> "$GITHUB_PATH"; break; fi
+          done
+      - name: Install pinned Xu SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/install_xu_sdk.py --target "${{ matrix.target }}" --dest "${{ runner.temp }}/xu-sdk" --github-env
+      - name: Cache shared assets
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/assets
+          key: assets-0.1.0-64db6da7a008
+      - name: Install verified shared assets
+        run: |
+          ASSETS_DIR="$RUNNER_TEMP/assets"
+          if [ ! -f "$ASSETS_DIR/manifest.xun" ]; then
+            mkdir -p "$ASSETS_DIR"
+            curl -fsSL "https://github.com/nouoxu/assets/releases/download/v0.1.0/assets-0.1.0.tar.gz" -o "$RUNNER_TEMP/assets.tar.gz"
+            python3 -c 'import hashlib, pathlib, sys; h=hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(); assert h=="64db6da7a008d14fecb2e593a2f959bf74c532034c322e180fb2a66b394a2f3a", h' "$RUNNER_TEMP/assets.tar.gz"
+            tar -xzf "$RUNNER_TEMP/assets.tar.gz" -C "$ASSETS_DIR"
+          fi
+          echo "XU_ASSETS_DIR=$ASSETS_DIR" >> "$GITHUB_ENV"
+      - name: Build, smoke & package
+        run: |
+          mkdir -p build dist/staged
+          EXTRA_FLAGS=()
+          if [[ "${{ matrix.target }}" == windows-* ]]; then EXTRA_FLAGS=(--gui --icon assets/Folio.ico); fi
+          "$XU" build --target="${{ matrix.target }}" "${EXTRA_FLAGS[@]}" . -o "build/folio${{ matrix.ext }}"
+          "./build/folio${{ matrix.ext }}" --version
+          "./build/folio${{ matrix.ext }}" --smoke
+          case "${{ matrix.target }}" in
+            macos-*) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio" --out-dir dist/staged --archive --macos-app ;;
+            windows-*) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio.exe" --out-dir dist/staged --archive --windows-installer ;;
+            *) python3 scripts/package.py --target "${{ matrix.target }}" --bin "build/folio" --out-dir dist/staged --archive ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: folio-staged-${{ matrix.target }}
+          path: |
+            dist/staged/*.tar.gz
+            dist/staged/*.zip
+            dist/staged/*.dmg
+            dist/staged/*.pkg
+            dist/staged/*.exe
+          if-no-files-found: error
+
+  publish-release:
+    needs: [meta, build-native]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: folio-staged-*
+          merge-multiple: true
+          path: staged-in
+      - run: python3 scripts/package.py --assemble --staged-dir staged-in --out-dir dist/release --tag "${{ needs.meta.outputs.tag }}" --commit "${{ needs.meta.outputs.source_sha }}" --receipt dist/validation.json
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: Folio ${{ needs.meta.outputs.tag }}
+          body_path: dist/release/RELEASE_NOTES.md
+          draft: ${{ inputs.draft || false }}
+          files: dist/release/*

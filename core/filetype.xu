@@ -1,0 +1,149 @@
+@folio/core
+
+pub const KIND_DIR = 0
+pub const KIND_CODE = 1
+pub const KIND_DOC = 2
+pub const KIND_IMAGE = 3
+pub const KIND_AUDIO = 4
+pub const KIND_VIDEO = 5
+pub const KIND_ARCHIVE = 6
+pub const KIND_EXEC = 7
+pub const KIND_FONT = 8
+pub const KIND_BINARY = 9
+
+pub fn ext_from_name(name &string) string {
+    dot := last_index_of_byte(name, 46)
+    sl := last_index_of_byte(name, 47)
+    bs := last_index_of_byte(name, 92)
+    sep := max_i(sl, bs)
+    if dot <= sep || dot <= 0 || dot + 1 >= name.len { << "" }
+    raw := (*name)[dot + 1 : name.len]
+    << to_lower_ascii(&raw)
+}
+
+pub fn is_text_ext(ext &string) bool {
+    e := to_lower_ascii(ext)
+    if e == "xu" || e == "xun" || e == "txt" || e == "md" || e == "markdown" ||
+       e == "json" || e == "jsonc" || e == "yaml" || e == "yml" || e == "toml" ||
+       e == "xml" || e == "svg" || e == "html" || e == "htm" || e == "css" ||
+       e == "scss" || e == "js" || e == "mjs" || e == "ts" || e == "tsx" ||
+       e == "jsx" || e == "py" || e == "go" || e == "rs" || e == "c" || e == "h" ||
+       e == "cc" || e == "cpp" || e == "hpp" || e == "zig" || e == "java" ||
+       e == "kt" || e == "swift" || e == "cs" || e == "rb" || e == "php" ||
+       e == "lua" || e == "sql" || e == "sh" || e == "bash" || e == "zsh" ||
+       e == "conf" || e == "cfg" || e == "ini" || e == "env" || e == "log" ||
+       e == "csv" || e == "tsv" || e == "makefile" || e == "dockerfile" ||
+       e == "patch" || e == "diff" || e == "glsl" || e == "wgsl" || e == "metal" ||
+       e == "s" || e == "asm" || e == "lds" || e == "lock" || e == "gitignore" {
+        << true
+    }
+    << false
+}
+
+pub fn is_image_ext(ext &string) bool {
+    e := to_lower_ascii(ext)
+    << e == "png" || e == "jpg" || e == "jpeg" || e == "gif" || e == "webp" ||
+       e == "bmp" || e == "ico" || e == "icns" || e == "svg" || e == "heic" || e == "tiff"
+}
+
+pub fn detect_file_kind(name &string, is_dir bool) int {
+    if is_dir { << KIND_DIR }
+    low := to_lower_ascii(name)
+    if low == "makefile" || low == "dockerfile" || low == "cmakelists.txt" { << KIND_CODE }
+    if ends_with(&low, "/motd") || low == "motd" || low == "license" || low == "readme" { << KIND_DOC }
+    e := ext_from_name(&low)
+    if e == "xu" || e == "xun" || e == "c" || e == "h" || e == "cc" || e == "cpp" || e == "hpp" ||
+       e == "rs" || e == "go" || e == "zig" || e == "py" || e == "js" || e == "mjs" ||
+       e == "ts" || e == "tsx" || e == "jsx" || e == "java" || e == "kt" || e == "swift" ||
+       e == "cs" || e == "rb" || e == "php" || e == "lua" || e == "sql" || e == "sh" ||
+       e == "bash" || e == "zsh" || e == "html" || e == "htm" || e == "css" || e == "scss" ||
+       e == "json" || e == "jsonc" || e == "yaml" || e == "yml" || e == "toml" ||
+       e == "xml" || e == "conf" || e == "cfg" || e == "ini" || e == "s" || e == "asm" ||
+       e == "glsl" || e == "wgsl" || e == "metal" || e == "lds" || e == "patch" || e == "diff" {
+        << KIND_CODE
+    }
+    if e == "md" || e == "markdown" || e == "txt" || e == "pdf" || e == "doc" || e == "docx" ||
+       e == "rtf" || e == "csv" || e == "tsv" || e == "xlsx" || e == "xls" || e == "pptx" ||
+       e == "log" || e == "org" || e == "tex" {
+        << KIND_DOC
+    }
+    if is_image_ext(&e) { << KIND_IMAGE }
+    if e == "mp3" || e == "wav" || e == "flac" || e == "aac" || e == "ogg" || e == "m4a" || e == "opus" {
+        << KIND_AUDIO
+    }
+    if e == "mp4" || e == "mov" || e == "mkv" || e == "webm" || e == "avi" || e == "m4v" {
+        << KIND_VIDEO
+    }
+    if e == "zip" || e == "tar" || e == "gz" || e == "tgz" || e == "bz2" || e == "xz" ||
+       e == "zst" || e == "7z" || e == "rar" || e == "dmg" || e == "pkg" || e == "iso" {
+        << KIND_ARCHIVE
+    }
+    if e == "xex" || e == "elf" || e == "exe" || e == "app" || e == "dylib" || e == "so" || e == "dll" || e == "bin" {
+        << KIND_EXEC
+    }
+    if e == "ttf" || e == "otf" || e == "ttc" || e == "woff" || e == "woff2" {
+        << KIND_FONT
+    }
+    << KIND_BINARY
+}
+
+pub fn file_kind_label(kind int, ext &string) string {
+    if kind == KIND_DIR { << "Folder" }
+    e := to_lower_ascii(ext)
+    if e == "xu" { << "Xu Source (.xu)" }
+    if e == "xun" { << "XUN Manifest (.xun)" }
+    if e == "xex" { << "XUCORE Exec (.xex)" }
+    if e == "elf" { << "ELF64 Binary" }
+    if e == "exe" { << "PE32+ Executable" }
+    if e == "ttf" || e == "otf" || e == "ttc" { << "Font (." + e + ")" }
+    if kind == KIND_CODE { << sel_s(e.len > 0, "Code (." + e + ")", "Code") }
+    if kind == KIND_DOC { << sel_s(e.len > 0, "Document (." + e + ")", "Document") }
+    if kind == KIND_IMAGE { << sel_s(e.len > 0, "Image (." + e + ")", "Image") }
+    if kind == KIND_AUDIO { << sel_s(e.len > 0, "Audio (." + e + ")", "Audio") }
+    if kind == KIND_VIDEO { << sel_s(e.len > 0, "Video (." + e + ")", "Video") }
+    if kind == KIND_ARCHIVE { << sel_s(e.len > 0, "Archive (." + e + ")", "Archive") }
+    if kind == KIND_EXEC { << "Executable" }
+    if kind == KIND_FONT { << "Font" }
+    << "Binary File"
+}
+
+pub fn file_kind_short(kind int) string {
+    if kind == KIND_DIR { << "dir" }
+    if kind == KIND_CODE { << "code" }
+    if kind == KIND_DOC { << "doc" }
+    if kind == KIND_IMAGE { << "image" }
+    if kind == KIND_AUDIO { << "audio" }
+    if kind == KIND_VIDEO { << "video" }
+    if kind == KIND_ARCHIVE { << "archive" }
+    if kind == KIND_EXEC { << "exec" }
+    if kind == KIND_FONT { << "font" }
+    << "file"
+}
+
+pub fn parse_kind_name(raw &string) int {
+    k := to_lower_ascii(raw)
+    if k == "dir" || k == "folder" || k == "目录" || k == "文件夹" { << KIND_DIR }
+    if k == "code" || k == "src" || k == "source" || k == "代码" || k == "源码" { << KIND_CODE }
+    if k == "doc" || k == "docs" || k == "document" || k == "text" || k == "文档" || k == "文本" { << KIND_DOC }
+    if k == "image" || k == "img" || k == "photo" || k == "pic" || k == "图片" || k == "图像" { << KIND_IMAGE }
+    if k == "audio" || k == "music" || k == "sound" || k == "音频" || k == "音乐" { << KIND_AUDIO }
+    if k == "video" || k == "movie" || k == "视频" { << KIND_VIDEO }
+    if k == "archive" || k == "zip" || k == "compressed" || k == "压缩包" || k == "归档" { << KIND_ARCHIVE }
+    if k == "exec" || k == "bin" || k == "binary" || k == "app" || k == "可执行" || k == "程序" { << KIND_EXEC }
+    if k == "font" || k == "fonts" || k == "字体" { << KIND_FONT }
+    if k == "file" || k == "files" || k == "文件" { << 100 }
+    << -1
+}
+
+pub fn file_kind_color(kind int, th &FolioTheme) int {
+    if kind == KIND_DIR { << th.amber_rgb }
+    if kind == KIND_CODE { << th.sky_rgb }
+    if kind == KIND_DOC { << 0x94A3B8 }
+    if kind == KIND_IMAGE { << 0xEC4899 }
+    if kind == KIND_AUDIO { << 0x10B981 }
+    if kind == KIND_VIDEO { << 0xA855F7 }
+    if kind == KIND_ARCHIVE { << 0xFB923C }
+    if kind == KIND_EXEC { << th.success_rgb }
+    if kind == KIND_FONT { << 0x6366F1 }
+    << th.muted_rgb
+}

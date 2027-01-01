@@ -1,0 +1,102 @@
+{
+  "id": "folio",
+  "name": "Folio",
+  "domain": "https://folio.xulang.org",
+  "repo": "https://github.com/nouoxu/folio",
+  "category": "app",
+  "status": "active",
+  "accent_dark": "#38BDF8",
+  "short_title": {
+    "en": "Pure-Xu File Explorer with Tags & FolioIdx Search Engine",
+    "zh": "支持标签与 FolioIdx 搜索引擎的纯 Xu 文件管理器"
+  },
+  "eyebrow": {
+    "en": "v{{version}} · Xu SDK v{{xu_sdk}} · FolioIdx v1 Search Cache · MIT",
+    "zh": "v{{version}} · Xu SDK v{{xu_sdk}} · FolioIdx v1 搜索引擎缓存 · MIT 协议"
+  },
+  "headline_html": {
+    "en": "Fo<span class=\"accent\">lio</span>",
+    "zh": "Folio <span class=\"accent\">归藏</span>"
+  },
+  "tagline": {
+    "en": "Standalone pure-Xu file explorer featuring tags, structured query DSL, Quick Locate, and a trigram + roaring-style inverted index cache engine (FolioIdx v1).",
+    "zh": "独立纯 Xu 文件管理器，内置多色标签、结构化搜索 DSL、快速定位，以及三元组与倒排位图搜索引擎缓存库（FolioIdx v1）。"
+  },
+  "og_badges": ["FolioIdx v1", "Tags & DSL", "Shared Assets", "MIT License"],
+  "mark_path": "/assets/folio_mark.svg",
+  "favicon_path": "/assets/folio_mark.svg",
+  "nav": [
+    { "href": "/", "label": { "en": "Overview", "zh": "概览" } },
+    { "href": "/docs/", "label": { "en": "Docs", "zh": "文档" } },
+    { "href": "/install/", "label": { "en": "Install", "zh": "下载安装" } }
+  ],
+  "ctas": [
+    { "href": "/install/", "label": { "en": "Download & Install", "zh": "下载与安装" } },
+    { "href": "/docs/overview/", "label": { "en": "Documentation", "zh": "阅读文档" } }
+  ],
+  "metrics": [
+    { "value": "5 µs", "label": { "en": "ASCII Indexed Query (100k)", "zh": "10万文件 ASCII 查询" } },
+    { "value": "25 µs", "label": { "en": "CJK Indexed Query (100k)", "zh": "10万文件中文查询" } },
+    { "value": "8.2 MB", "label": { "en": "Compact FolioIdx Cache", "zh": "紧凑索引缓存体积" } },
+    { "value": "10 Targets", "label": { "en": "macOS · Linux · Win · XUOS", "zh": "全端目标" } }
+  ],
+  "cards": [
+    {
+      "kicker": { "en": "Search Engine", "zh": "搜索引擎缓存" },
+      "title": { "en": "FolioIdx v1 (Pure Xu)", "zh": "FolioIdx v1 倒排索引" },
+      "body_html": {
+        "en": "Replace slow SQLite LIKE scans with memory-friendly trigram inverted lists, tag bitmasks, incremental WAL updates, and fast cold loads.",
+        "zh": "替代慢速 SQLite LIKE 扫表：内置三元组倒排索引、标签位图、增量 WAL 更新与毫秒级冷启动加载。"
+      },
+      "tags": ["Trigram", "Tag Bitmask", "WAL"],
+      "href": "/docs/overview/"
+    },
+    {
+      "kicker": { "en": "Structured Search", "zh": "快速定位" },
+      "title": { "en": "Tags, Filters & Quick Locate", "zh": "标签与结构化查询" },
+      "body_html": {
+        "en": "Filter across huge workspaces by tag, extension, size, or CJK/ASCII terms with instant keyboard-driven Quick Locate.",
+        "zh": "支持按标签、扩展名、大小及中英文关键词组合检索，配合键盘驱动的快速定位弹窗即搜即开。"
+      },
+      "tags": ["tag:", "ext:", "CJK"],
+      "href": "/docs/overview/"
+    },
+    {
+      "kicker": { "en": "Shared Assets", "zh": "共享资源生态" },
+      "title": { "en": "Zero Duplicate Fonts", "zh": "复用 Xu Assets 资源包" },
+      "body_html": {
+        "en": "Automatically reuses fonts and system settings installed by the <a href=\"https://assets.xulang.org/\">Xu App Store</a> for a tiny package footprint.",
+        "zh": "自动复用 <a href=\"https://assets.xulang.org/\">锐派应用商店</a> 提供的共享字体与系统配置，安装包体积显著更小。"
+      },
+      "tags": ["assets", "0 Admin Win"],
+      "href": "/install/"
+    }
+  ],
+  "quickstart": {
+    "title": { "en": "Install Folio via Xu App Store or Homebrew", "zh": "通过锐派应用商店或 Homebrew 安装 Folio" },
+    "link": "/install/",
+    "link_label": { "en": "Install Guide", "zh": "安装指南" },
+    "lang": "sh",
+    "lines": [
+      "# Install via Xu App Store (includes shared fonts)",
+      "assets store install folio",
+      "# Or Homebrew on macOS / Linux",
+      "brew install --cask nouoxu/tap/folio"
+    ]
+  },
+  "docs": [
+    { "slug": "overview", "source": "README.md", "source_zh": "README.zh-CN.md", "group": { "en": "Guide", "zh": "指南" }, "title": { "en": "Overview & Architecture", "zh": "项目概览与架构" }, "summary": { "en": "FolioIdx v1 design, tags, CLI commands, and layering.", "zh": "FolioIdx v1 架构、标签、命令行接口与分层约束。" } },
+    { "slug": "references", "source": "REFERENCES.md", "group": { "en": "Standards", "zh": "标准" }, "title": { "en": "References & Standards", "zh": "论文与技术标准致谢" }, "summary": { "en": "Inverted index, trigram search, WAL, and Unicode citations.", "zh": "倒排索引、三元组搜索、WAL 与 Unicode 标准映射。" } }
+  ],
+  "pages": [
+    {
+      "slug": "install",
+      "title": { "en": "Download & Install Folio", "zh": "下载与安装 Folio" },
+      "summary": { "en": "Install Folio via Xu App Store, Homebrew, or native installers across macOS, Windows, Linux, and XUOS.", "zh": "通过锐派应用商店、Homebrew 或各平台原生安装包安装归藏。" },
+      "html": {
+        "en": "<h1>Download &amp; Install Folio</h1><p class=\"xu-hero-lead\" style=\"margin:0 0 24px;max-width:none;\">Install <strong>Folio</strong> directly from the <a href=\"https://assets.xulang.org/install/\">Xu App Store</a> (recommended — includes shared fonts) or download platform packages from <a href=\"https://github.com/nouoxu/folio/releases/latest\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub Releases</a>. Windows installs per-user with no admin rights required.</p><div class=\"table-scroll\"><table><thead><tr><th>Platform</th><th>Artifact</th><th>Notes</th></tr></thead><tbody><tr><td>macOS (<code>arm64</code> / <code>x64</code>)</td><td><code>Folio-0.1.0-macos-*.dmg</code> / <code>.pkg</code> / <code>-app.tar.gz</code></td><td>Signed <code>Folio.app</code> with <code>Folio.icns</code></td></tr><tr><td>Windows (<code>x64</code> / <code>arm64</code>)</td><td><code>Folio-0.1.0-windows-*-setup.exe</code> / <code>.zip</code></td><td>Per-user <code>asInvoker</code> installer; reuses <code>xu-assets</code></td></tr><tr><td>Linux (<code>x64</code> / <code>arm64</code> / <code>riscv64</code> / <code>loongarch64</code>)</td><td><code>folio-0.1.0-linux-*.tar.gz</code></td><td>Run <code>./install-desktop.sh</code></td></tr><tr><td>XUOS (<code>xuos-x64</code> / <code>xuos-arm64</code>)</td><td><code>folio-0.1.0-xuos-*.tar.gz</code></td><td>Freestanding Ring-3 <code>.xex</code></td></tr></tbody></table></div>",
+        "zh": "<h1>下载与安装 Folio（归藏）</h1><p class=\"xu-hero-lead\" style=\"margin:0 0 24px;max-width:none;\">推荐通过 <a href=\"https://assets.xulang.org/install/\">锐派应用商店</a> 一键安装 <strong>Folio（归藏）</strong>（内置共享字体），也可从 <a href=\"https://github.com/nouoxu/folio/releases/latest\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub Releases</a> 下载对应平台安装包。Windows 默认免管理员权限安装。</p><div class=\"table-scroll\"><table><thead><tr><th>平台</th><th>发行包</th><th>说明</th></tr></thead><tbody><tr><td>macOS (<code>arm64</code> / <code>x64</code>)</td><td><code>Folio-0.1.0-macos-*.dmg</code> / <code>.pkg</code> / <code>-app.tar.gz</code></td><td>签名 <code>Folio.app</code>，内置 <code>Folio.icns</code></td></tr><tr><td>Windows (<code>x64</code> / <code>arm64</code>)</td><td><code>Folio-0.1.0-windows-*-setup.exe</code> / <code>.zip</code></td><td>当前用户免管理员安装，自动复用 <code>xu-assets</code></td></tr><tr><td>Linux (<code>x64</code> / <code>arm64</code> / <code>riscv64</code> / <code>loongarch64</code>)</td><td><code>folio-0.1.0-linux-*.tar.gz</code></td><td>运行 <code>./install-desktop.sh</code> 注册桌面入口</td></tr><tr><td>XUOS (<code>xuos-x64</code> / <code>xuos-arm64</code>)</td><td><code>folio-0.1.0-xuos-*.tar.gz</code></td><td>独立 Ring-3 <code>.xex</code></td></tr></tbody></table></div>"
+      }
+    }
+  ]
+}

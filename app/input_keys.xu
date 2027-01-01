@@ -1,0 +1,403 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+#strings
+#time
+
+pub fn (a $&FolioApp) handle_text_input(txt &string) bool {
+    if txt.len == 0 { << false }
+    if a.modal == MODAL_LOCATOR {
+        a.locator_query = a.locator_query + (*txt)
+        a.locator_sel = 0
+        a.locator_scroll = 0
+        a.refresh_locator()
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.modal != MODAL_NONE && a.modal != MODAL_CONFIRM_DEL && a.modal != MODAL_ABOUT && a.modal != MODAL_SPONSOR {
+        a.modal_input = a.modal_input + (*txt)
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.cur_tab().path_editing {
+        t := a.cur_tab_mut()
+        t.path_input = t.path_input + (*txt)
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.search_focused {
+        t := a.cur_tab_mut()
+        t.search_q = t.search_q + (*txt)
+        t.scroll = 0
+        t.sel_idx = 0
+        a.reload_view()
+        << true
+    }
+    << false
+}
+
+pub fn (a $&FolioApp) handle_key_down(code int, mods int) bool {
+    has_cmd := (mods & (core.MOD_CMD | core.MOD_CTRL)) != 0
+
+    if has_cmd && (code == 113 || code == 81) {
+        a.request_exit = true
+        << true
+    }
+    if has_cmd && (code == 107 || code == 75 || code == 112 || code == 80) {
+        a.open_locator()
+        << true
+    }
+    if has_cmd && (code == 102 || code == 70) {
+        a.search_focused = true
+        a.modal = MODAL_NONE
+        a.needs_full_redraw = true
+        << true
+    }
+    if has_cmd && code == 44 {
+        ok := plat.platform_open_system_settings()
+        if ok {
+            a.set_toast("Opened Xu System Settings (assets)", int(time.now() / 1000000))
+        } else {
+            a.set_toast("assets not found; run assets --settings", int(time.now() / 1000000))
+        }
+        << true
+    }
+    if has_cmd && (code == 100 || code == 68) {
+        a.toggle_dark_light()
+        << true
+    }
+    if has_cmd && (code == 98 || code == 66) {
+        a.cfg.show_sidebar = !a.cfg.show_sidebar
+        a.needs_full_redraw = true
+        << true
+    }
+    if has_cmd && (code == 105 || code == 73) {
+        a.cfg.show_inspector = !a.cfg.show_inspector
+        a.needs_full_redraw = true
+        << true
+    }
+    if has_cmd && (code == 116 || code == 84) {
+        cur_cwd := a.cur_tab().cwd + ""
+        a.add_tab(cur_cwd)
+        << true
+    }
+    if has_cmd && (code == 119 || code == 87) {
+        if a.tabs.len > 1 { a.close_tab(a.active_tab) }
+        else { a.request_exit = true }
+        << true
+    }
+    if has_cmd && (code == 108 || code == 76) {
+        t := a.cur_tab_mut()
+        t.path_editing = true
+        t.path_input = t.cwd + ""
+        a.needs_full_redraw = true
+        << true
+    }
+    if has_cmd && (code == 122 || code == 90) {
+        _ := a.undo_last_op()
+        << true
+    }
+    if has_cmd && (code == 97 || code == 65) && a.modal == MODAL_NONE && !a.search_focused && !a.cur_tab().path_editing {
+        $all := []string{}
+        for i in 0:a.rows.len { all.push(a.rows[i].path + "") }
+        t := a.cur_tab_mut()
+        t.selected_paths = all
+        a.needs_full_redraw = true
+        << true
+    }
+    if has_cmd && (code == 99 || code == 67) && a.glance.path.len > 0 {
+        if plat.platform_is_xuos() { a.clip_req = a.glance.path + "" }
+        else {
+            gp := a.glance.path + ""
+            _ := plat.host_clipboard_set(&gp)
+        }
+        a.set_toast("Copied path", int(time.now() / 1000000))
+        << true
+    }
+
+    if a.modal == MODAL_LOCATOR {
+        if code == 27 {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        if code == 8 || code == 127 {
+            if a.locator_query.len > 0 {
+                p := core.utf8_prev_char_start(&a.locator_query, a.locator_query.len)
+                a.locator_query = a.locator_query[0:p]
+                a.refresh_locator()
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        if code == core.KEY_UP {
+            if a.locator_sel > 0 {
+                a.locator_sel -= 1
+                if a.locator_sel < a.locator_scroll { a.locator_scroll = a.locator_sel }
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        if code == core.KEY_DOWN {
+            if a.locator_sel + 1 < a.locator_hits.len {
+                a.locator_sel += 1
+                if a.locator_sel >= a.locator_scroll + 8 { a.locator_scroll = a.locator_sel - 7 }
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        if code == 10 || code == 13 {
+            if a.locator_sel >= 0 && a.locator_sel < a.locator_hits.len {
+                hp := a.locator_hits[a.locator_sel].path + ""
+                hd := a.locator_hits[a.locator_sel].is_dir
+                a.modal = MODAL_NONE
+                if has_cmd { a.open_item(&hp, hd) }
+                else { a.reveal_and_locate(&hp) }
+            } else { a.modal = MODAL_NONE }
+            a.needs_full_redraw = true
+            << true
+        }
+        << true
+    }
+
+    if a.modal == MODAL_QUICKLOOK {
+        if code == 27 || code == 32 {
+            a.close_quicklook()
+            << true
+        }
+        if code == core.KEY_LEFT {
+            a.quicklook_step_file(-1)
+            << true
+        }
+        if code == core.KEY_RIGHT {
+            a.quicklook_step_file(1)
+            << true
+        }
+        if code == core.KEY_UP {
+            a.ql_scroll = core.max_i(0, a.ql_scroll - 2)
+            a.needs_full_redraw = true
+            << true
+        }
+        if code == core.KEY_DOWN {
+            a.ql_scroll += 2
+            a.needs_full_redraw = true
+            << true
+        }
+        if code == 10 || code == 13 {
+            gp := a.glance.path + ""
+            gd := a.glance.is_dir
+            a.open_item(&gp, gd)
+            << true
+        }
+        << true
+    }
+    if a.modal == MODAL_ABOUT || a.modal == MODAL_SPONSOR {
+        if code == 27 || code == 10 || code == 13 {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        << true
+    }
+    if a.modal != MODAL_NONE {
+        if code == 27 {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        if code == 10 || code == 13 {
+            _ := a.commit_modal_action()
+            << true
+        }
+        if (code == 8 || code == 127) && a.modal != MODAL_CONFIRM_DEL {
+            if a.modal_input.len > 0 {
+                p := core.utf8_prev_char_start(&a.modal_input, a.modal_input.len)
+                a.modal_input = a.modal_input[0:p]
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        << true
+    }
+
+    if a.cur_tab().path_editing {
+        if code == 27 {
+            t := a.cur_tab_mut()
+            t.path_editing = false
+            a.needs_full_redraw = true
+            << true
+        }
+        if code == 10 || code == 13 {
+            dst := strings.trim_space(&a.cur_tab().path_input)
+            t := a.cur_tab_mut()
+            t.path_editing = false
+            if dst.len > 0 { a.navigate_to_dir(dst, true) }
+            << true
+        }
+        if code == 8 || code == 127 {
+            t := a.cur_tab_mut()
+            if t.path_input.len > 0 {
+                p := core.utf8_prev_char_start(&t.path_input, t.path_input.len)
+                t.path_input = t.path_input[0:p]
+                a.needs_full_redraw = true
+            }
+            << true
+        }
+        << true
+    }
+
+    if a.search_focused {
+        if code == 27 {
+            a.search_focused = false
+            if a.cur_tab().search_q.len > 0 {
+                t := a.cur_tab_mut()
+                t.search_q = ""
+                a.reload_view()
+            }
+            a.needs_full_redraw = true
+            << true
+        }
+        if code == 10 || code == 13 {
+            a.search_focused = false
+            a.needs_full_redraw = true
+            << true
+        }
+        if code == 8 || code == 127 {
+            t := a.cur_tab_mut()
+            if t.search_q.len > 0 {
+                p := core.utf8_prev_char_start(&t.search_q, t.search_q.len)
+                t.search_q = t.search_q[0:p]
+                a.reload_view()
+            }
+            << true
+        }
+        << true
+    }
+
+    if code == 27 {
+        if a.cur_tab().search_q.len > 0 || a.cur_tab().active_tag_ids.len > 0 {
+            t := a.cur_tab_mut()
+            t.search_q = ""
+            t.active_tag_ids = []int{}
+            if t.mode == TAB_MODE_TAG { t.mode = TAB_MODE_DIR }
+            a.reload_view()
+        } else {
+            a.request_exit = true
+        }
+        << true
+    }
+    if code == 47 {
+        a.search_focused = true
+        a.needs_full_redraw = true
+        << true
+    }
+    if code == 116 || code == 84 {
+        a.modal_target = a.glance.path + ""
+        a.open_new_tag_modal()
+        << true
+    }
+    if code == 115 || code == 83 {
+        cur_sc := a.cur_tab().sort_col
+        t := a.cur_tab_mut()
+        t.sort_col = (cur_sc + 1) % 4
+        a.reload_view()
+        << true
+    }
+    if code == 110 || code == 78 {
+        a.modal = MODAL_NEW_FILE
+        a.modal_input = "untitled.xu"
+        a.needs_full_redraw = true
+        << true
+    }
+    if code == 109 || code == 77 {
+        a.modal = MODAL_NEW_DIR
+        a.modal_input = "new_folder"
+        a.needs_full_redraw = true
+        << true
+    }
+    if (code == core.KEY_F2 || code == 101 || code == 69) && a.glance.path.len > 0 {
+        a.modal = MODAL_RENAME
+        a.modal_target = a.glance.path + ""
+        a.modal_input = a.glance.name + ""
+        a.needs_full_redraw = true
+        << true
+    }
+    if code == core.KEY_DEL && a.glance.path.len > 0 {
+        a.modal = MODAL_CONFIRM_DEL
+        a.modal_target = a.glance.path + ""
+        a.needs_full_redraw = true
+        << true
+    }
+    if (code == 114 || code == 82) && plat.platform_is_xuos() && core.to_lower_ascii(&a.glance.ext) == "xu" {
+        a.run_req = a.glance.path + ""
+        a.request_exit = true
+        << true
+    }
+    if code == 8 || code == 127 {
+        a.nav_up()
+        << true
+    }
+    if code == 32 && a.glance.path.len > 0 {
+        a.open_quicklook()
+        << true
+    }
+    if code == core.KEY_UP {
+        nrows := a.rows.len
+        anchor := a.sel_anchor
+        $new_sel := a.cur_tab().sel_idx
+        if new_sel > 0 {
+            new_sel -= 1
+            $rng := []string{}
+            if (mods & core.MOD_SHIFT) != 0 {
+                lo := core.clamp_i(core.min_i(anchor, new_sel), 0, nrows - 1)
+                hi := core.clamp_i(core.max_i(anchor, new_sel), 0, nrows - 1)
+                for k in lo:(hi + 1) { rng.push(a.rows[k].path + "") }
+            } else {
+                a.sel_anchor = new_sel
+                rng.push(a.rows[new_sel].path + "")
+            }
+            t := a.cur_tab_mut()
+            t.sel_idx = new_sel
+            t.selected_paths = rng
+            if t.sel_idx < t.scroll { t.scroll = t.sel_idx }
+            a.refresh_glance()
+            a.needs_full_redraw = true
+        }
+        << true
+    }
+    if code == core.KEY_DOWN {
+        lay := compute_layout(a)
+        nrows := a.rows.len
+        anchor := a.sel_anchor
+        $new_sel := a.cur_tab().sel_idx
+        if new_sel + 1 < nrows {
+            new_sel += 1
+            $rng := []string{}
+            if (mods & core.MOD_SHIFT) != 0 {
+                lo := core.clamp_i(core.min_i(anchor, new_sel), 0, nrows - 1)
+                hi := core.clamp_i(core.max_i(anchor, new_sel), 0, nrows - 1)
+                for k in lo:(hi + 1) { rng.push(a.rows[k].path + "") }
+            } else {
+                a.sel_anchor = new_sel
+                rng.push(a.rows[new_sel].path + "")
+            }
+            t := a.cur_tab_mut()
+            t.sel_idx = new_sel
+            t.selected_paths = rng
+            if t.sel_idx >= t.scroll + lay.list_vis_rows { t.scroll = t.sel_idx - lay.list_vis_rows + 1 }
+            a.refresh_glance()
+            a.needs_full_redraw = true
+        }
+        << true
+    }
+    if code == 10 || code == 13 {
+        if a.cur_tab().sel_idx >= 0 && a.cur_tab().sel_idx < a.rows.len {
+            rp := a.rows[a.cur_tab().sel_idx].path + ""
+            rd := a.rows[a.cur_tab().sel_idx].is_dir
+            a.open_item(&rp, rd)
+        }
+        << true
+    }
+    << false
+}

@@ -1,0 +1,260 @@
+@folio/store
+$hosted !wasi
+
+plat #folio/platform
+#hash/crc32
+#os
+
+// Append-only CRC32-framed binary WAL for FolioIdx v1.
+// Frame format: [u8 op][u32 body_len LE][body bytes][u32 crc32 LE]
+// Guarantees O(1) incremental writes and crash-safe tail truncation on replay.
+
+pub const WAL_ROOT_ENSURE = 1
+pub const WAL_ROOT_REMOVE = 2
+pub const WAL_ROOT_META = 3
+pub const WAL_UPSERT_ENTRY = 4
+pub const WAL_UPSERT_BATCH = 5
+pub const WAL_DELETE_TREE = 6
+pub const WAL_RENAME_TREE = 7
+pub const WAL_PRUNE_GEN = 8
+pub const WAL_DIR_MTIMES = 9
+pub const WAL_MARK_DIR_GEN = 10
+pub const WAL_TAG_CREATE = 11
+pub const WAL_TAG_UPDATE = 12
+pub const WAL_TAG_DELETE = 13
+pub const WAL_TAG_ATTACH = 14
+pub const WAL_TAG_DETACH = 15
+pub const WAL_RECORD_OPEN = 16
+pub const WAL_RECONCILE_TAGS = 17
+
+pub fn wal_append_frame(wal_path &string, op int, body &string) bool {
+    if wal_path.len == 0 { << false }
+    _ := plat.platform_ensure_dir(plat.plat_parent_dir(wal_path))
+    $fw := bin_writer_new()
+    fw.put_u8(op)
+    fw.put_u32_le(body.len)
+    if body.len > 0 { fw.sb.write_str(*body + "") }
+    $crc_in := bin_writer_new()
+    crc_in.put_u8(op)
+    if body.len > 0 { crc_in.sb.write_str(*body + "") }
+    crc_s := crc_in.bytes()
+    crc := crc32.checksum_ieee(&crc_s) & 0xFFFFFFFF
+    fw.put_u32_le(crc)
+    frame := fw.bytes()
+
+    $f := os.open_append(*wal_path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    _ := f.write(frame) >>> (err) {
+        _ := err
+        _ := f.close() >>> (e2) {
+            _ := e2
+            << false
+        }
+        << false
+    }
+    _ := f.close() >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn wal_truncate(wal_path &string) {
+    if wal_path.len == 0 { << }
+    _ := os.write(*wal_path + "", "") >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn mem_upsert_dir_mtime(m $&MemStore, root_id int, gen int, dm &DirMtimeRec) {
+    for i in 0:m.dir_mtimes.len {
+        if m.dir_root_ids[i] == root_id && m.dir_mtimes[i].dir_path == dm.dir_path {
+            m.dir_mtimes[i].mtime_ns = dm.mtime_ns
+            m.dir_gens[i] = gen
+            <<
+        }
+    }
+    m.dir_root_ids.push(root_id)
+    m.dir_mtimes.push(DirMtimeRec{dir_path: dm.dir_path + "", mtime_ns: dm.mtime_ns})
+    m.dir_gens.push(gen)
+}
+
+pub fn mem_mark_dir_gen(m $&MemStore, root_id int, parent_dir &string, gen int) {
+    for i in 0:m.entries.len {
+        if m.entries[i].root_id == root_id && m.entries[i].parent_dir == *parent_dir {
+            m.entries[i].gen = gen
+        }
+    }
+}
+
+fn apply_wal_op(mem $&MemStore, op int, body &string) bool {
+    $r := bin_reader_new(*body + "")
+    if op == WAL_ROOT_ENSURE {
+        p := r.get_str()
+        if !r.ok { << false }
+        _ := mem.ensure_root(p)
+        << true
+    }
+    if op == WAL_ROOT_REMOVE {
+        rid := r.get_uvarint()
+        if !r.ok { << false }
+        mem.remove_root(rid)
+        << true
+    }
+    if op == WAL_ROOT_META {
+        rid := r.get_uvarint()
+        lm := r.get_uvarint()
+        fc := r.get_uvarint()
+        if !r.ok { << false }
+        mem.update_root_scan_meta(rid, lm, fc)
+        << true
+    }
+    if op == WAL_UPSERT_ENTRY {
+        e := decode_entry_body($&r)
+        if !r.ok { << false }
+        mem.upsert_single_entry(&e)
+        << true
+    }
+    if op == WAL_UPSERT_BATCH {
+        _ := r.get_uvarint()
+        _ := r.get_uvarint()
+        cnt := r.get_uvarint()
+        if !r.ok || cnt < 0 || cnt > 1000000 { << false }
+        for _ in 0:cnt {
+            e := decode_entry_body($&r)
+            if !r.ok { << false }
+            mem.upsert_single_entry(&e)
+        }
+        << true
+    }
+    if op == WAL_DELETE_TREE {
+        p := r.get_str()
+        if !r.ok { << false }
+        mem.delete_entry_tree(&p)
+        << true
+    }
+    if op == WAL_RENAME_TREE {
+        opth := r.get_str()
+        npth := r.get_str()
+        nnm := r.get_str()
+        npar := r.get_str()
+        if !r.ok { << false }
+        mem.rename_entry_tree(&opth, &npth, &nnm, &npar)
+        << true
+    }
+    if op == WAL_PRUNE_GEN {
+        rid := r.get_uvarint()
+        gen := r.get_uvarint()
+        if !r.ok { << false }
+        mem.prune_stale_entries(rid, gen)
+        << true
+    }
+    if op == WAL_DIR_MTIMES {
+        rid := r.get_uvarint()
+        gen := r.get_uvarint()
+        cnt := r.get_uvarint()
+        if !r.ok || cnt < 0 || cnt > 1000000 { << false }
+        for _ in 0:cnt {
+            dp := r.get_str()
+            mt := r.get_uvarint()
+            if !r.ok { << false }
+            dm := DirMtimeRec{dir_path: dp, mtime_ns: mt}
+            mem_upsert_dir_mtime(mem, rid, gen, &dm)
+        }
+        << true
+    }
+    if op == WAL_MARK_DIR_GEN {
+        rid := r.get_uvarint()
+        par := r.get_str()
+        gen := r.get_uvarint()
+        if !r.ok { << false }
+        mem_mark_dir_gen(mem, rid, &par, gen)
+        << true
+    }
+    if op == WAL_TAG_CREATE {
+        nm := r.get_str()
+        col := r.get_u32_le()
+        if !r.ok { << false }
+        _ := mem.create_tag(nm, col)
+        << true
+    }
+    if op == WAL_TAG_UPDATE {
+        tid := r.get_uvarint()
+        nm := r.get_str()
+        col := r.get_u32_le()
+        if !r.ok { << false }
+        _ := mem.update_tag(tid, nm, col)
+        << true
+    }
+    if op == WAL_TAG_DELETE {
+        tid := r.get_uvarint()
+        if !r.ok { << false }
+        _ := mem.delete_tag(tid)
+        << true
+    }
+    if op == WAL_TAG_ATTACH {
+        p := r.get_str()
+        tid := r.get_uvarint()
+        ino := r.get_uvarint()
+        tms := r.get_uvarint()
+        if !r.ok { << false }
+        _ := mem.attach_tag(p, tid, ino, tms)
+        << true
+    }
+    if op == WAL_TAG_DETACH {
+        p := r.get_str()
+        tid := r.get_uvarint()
+        if !r.ok { << false }
+        _ := mem.detach_tag(p, tid)
+        << true
+    }
+    if op == WAL_RECORD_OPEN {
+        p := r.get_str()
+        now_ms := r.get_uvarint()
+        if !r.ok { << false }
+        mem.record_open(p, now_ms)
+        << true
+    }
+    if op == WAL_RECONCILE_TAGS {
+        rid := r.get_uvarint()
+        if !r.ok { << false }
+        mem.reconcile_moved_tags(rid)
+        << true
+    }
+    << false
+}
+
+pub fn wal_replay(wal_path &string, mem $&MemStore) int {
+    raw := plat.try_read(*wal_path + "", "")
+    if raw.len < 9 { << 0 }
+    $pos := 0
+    $ops := 0
+    while pos + 9 <= raw.len {
+        op := raw[pos] & 255
+        b0 := raw[pos + 1] & 255
+        b1 := raw[pos + 2] & 255
+        b2 := raw[pos + 3] & 255
+        b3 := raw[pos + 4] & 255
+        blen := b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        if blen < 0 || pos + 9 + blen > raw.len { <- }
+        body := raw[pos + 5 : pos + 5 + blen]
+        c_off := pos + 5 + blen
+        want_crc := ((raw[c_off] & 255) |
+            ((raw[c_off + 1] & 255) << 8) |
+            ((raw[c_off + 2] & 255) << 16) |
+            ((raw[c_off + 3] & 255) << 24)) & 0xFFFFFFFF
+        $crc_in := bin_writer_new()
+        crc_in.put_u8(op)
+        if body.len > 0 { crc_in.sb.write_str(body + "") }
+        crc_s := crc_in.bytes()
+        got_crc := crc32.checksum_ieee(&crc_s) & 0xFFFFFFFF
+        if got_crc != want_crc { <- }
+        if !apply_wal_op(mem, op, &body) { <- }
+        pos = c_off + 4
+        ops += 1
+    }
+    << ops
+}

@@ -1,0 +1,156 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+rend #folio/render
+#time
+
+pub fn render_inspector(app &FolioApp, lay &FolioLayout, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    if lay.inspector.w <= 0 { << }
+    th := &app.theme
+    x := lay.inspector.x
+    y := lay.inspector.y
+    w := lay.inspector.w
+    h := lay.inspector.h
+
+    raster.fill_rect(x, y, w, h, th.surface_bg)
+    raster.fill_rect(x, y, 1, h, th.border_rgb)
+
+    g := &app.glance
+    if g.path.len == 0 {
+        ph := tr(app, "folio.glance")
+        _ := fonts.draw_ui_text_cy(raster, x + 20, y + 24, 24, 13.0, th.muted_rgb, 220, true, &ph, x + 12, y + 16, x + w - 12, y + 52)
+        <<
+    }
+
+    // Minimalist Header: Icon + Name + quiet metadata subtitle
+    now_ns := int(time.now())
+    ic_col := core.file_kind_color(g.kind, th)
+    raster.fill_rounded_rect(x + 14, y + 14, 34, 34, 8, core.blend_rgb(ic_col, th.surface_bg, 42))
+    fonts.draw_icon_centered(raster, x + 14, y + 14, 34, 34, 17.0, ic_col, 255, row_kind_icon(g.kind), 0)
+
+    nm := core.utf8_truncate_chars(&g.name, 22)
+    _ := fonts.draw_ui_text_cy(raster, x + 56, y + 13, 19, 13.0, th.fg_rgb, 255, true, &nm, x + 54, y + 11, x + w - 12, y + 34)
+    sz_s := core.sel_s(g.is_dir, str(g.child_count) + core.sel_s(app.loc == "zh-CN", " 项", " items"), core.format_bytes(g.size))
+    sub_s := core.file_kind_short(g.kind) + " · " + sz_s + " · " + core.format_rel_time(g.mtime_ns, now_ns)
+    _ := fonts.draw_ui_text_cy(raster, x + 56, y + 32, 16, 10.6, th.muted_rgb, 220, false, &sub_s, x + 54, y + 30, x + w - 12, y + 50)
+
+    // Quiet inline action bar
+    is_xuos := plat.platform_is_xuos()
+    can_write := core.sel_i(is_xuos, core.sel_i(is_xuos_writable_path(&g.path), 1, 0), 1) == 1
+    draw_button_box(raster, fonts, th, x + 14, y + 56, 56, 24, 5, tr(app, "folio.btn_open"), false, core.rect_contains(x + 14, y + 56, 56, 24, app.hover_x, app.hover_y), true)
+    ql_lbl := core.sel_s(app.loc == "zh-CN", "预览", "View")
+    draw_button_box(raster, fonts, th, x + 76, y + 56, 52, 24, 5, ql_lbl, false, core.rect_contains(x + 76, y + 56, 52, 24, app.hover_x, app.hover_y), false)
+    if can_write {
+        draw_icon_btn(raster, fonts, th, x + w - 66, y + 56, 24, 24, 5, rend.XI_EDIT, th.muted_rgb, core.rect_contains(x + w - 66, y + 56, 24, 24, app.hover_x, app.hover_y), false)
+        draw_icon_btn(raster, fonts, th, x + w - 38, y + 56, 24, 24, 5, rend.XI_TRASH, th.muted_rgb, core.rect_contains(x + w - 38, y + 56, 24, 24, app.hover_x, app.hover_y), false)
+    }
+
+    // Preview-first body right below header (click anywhere to open Quick Look)
+    $cy := y + 92
+    pv := &app.preview
+    box_h := core.clamp_i(h - cy + y - 78, 120, 360)
+    raster.fill_rounded_rect(x + 14, cy, w - 28, box_h, 8, th.canvas_bg)
+
+    if g.is_dir {
+        $ly := cy + 10
+        for i in 0:g.child_names.len {
+            if ly + 19 > cy + box_h - 6 { <- }
+            cn := core.utf8_truncate_chars(&g.child_names[i], 32)
+            _ := fonts.draw_mono_text_cy(raster, x + 24, ly, 16, 10.8, th.fg_rgb, 225, false, &cn, x + 22, ly, x + w - 22, ly + 19)
+            ly += 19
+        }
+    } else if pv.kind == PREV_IMAGE && pv.img.width > 0 {
+        thumb_h := core.max_i(80, box_h - 28)
+        draw_image_fit(raster, &pv.img, x + 16, cy + 2, w - 32, thumb_h, true, th.is_dark)
+        cap := pv.format + " · " + str(pv.img.orig_w) + "×" + str(pv.img.orig_h)
+        _ := fonts.draw_mono_text_cy(raster, x + 22, cy + thumb_h + 6, 18, 10.2, th.muted_rgb, 220, false, &cap, x + 18, cy + thumb_h + 4, x + w - 18, cy + box_h)
+    } else if pv.kind == PREV_AUDIO {
+        wf_h := core.clamp_i(box_h - 90, 48, 120)
+        $pm := 0
+        if pv.duration_ms > 0 { pm = (app.ql_pos_ms * 1000) / pv.duration_ms }
+        if pv.waveform.len > 0 {
+            draw_waveform(raster, &pv.waveform, x + 24, cy + 14, w - 48, wf_h, pm, th.accent_rgb, core.blend_rgb(th.muted_rgb, th.canvas_bg, 90))
+        } else {
+            fonts.draw_icon_centered(raster, x + 18, cy + 12, w - 36, wf_h, 30.0, th.accent_rgb, 230, rend.XI_FILE_AUDIO, 0)
+        }
+        ai_s := core.sel_s(pv.summary.len > 0, pv.summary + "", pv.format + " Audio")
+        _ := fonts.draw_mono_text_cy(raster, x + 24, cy + wf_h + 20, 18, 10.2, th.muted_rgb, 225, false, &ai_s, x + 20, cy + wf_h + 18, x + w - 20, cy + wf_h + 40)
+        dur_s := format_duration_ms(app.ql_pos_ms) + " / " + format_duration_ms(pv.duration_ms)
+        _ := fonts.draw_mono_text_cy(raster, x + 110, cy + wf_h + 48, 24, 10.2, th.fg_rgb, 220, false, &dur_s, x + 106, cy + wf_h + 46, x + w - 20, cy + wf_h + 74)
+        pbtn := core.sel_s(app.ql_playing, core.sel_s(app.loc == "zh-CN", "暂停", "Pause"), core.sel_s(app.loc == "zh-CN", "播放", "Play"))
+        draw_button_box(raster, fonts, th, x + 24, cy + wf_h + 48, 76, 24, 5, pbtn, app.ql_playing, core.rect_contains(x + 24, cy + wf_h + 48, 76, 24, app.hover_x, app.hover_y), true)
+    } else if pv.kind == PREV_VIDEO {
+        vh := core.max_i(80, box_h - 44)
+        raster.fill_rounded_rect(x + 16, cy + 2, w - 32, vh, 6, 0x05070C)
+        if pv.img.width > 0 {
+            draw_image_fit(raster, &pv.img, x + 18, cy + 4, w - 36, vh - 4, false, true)
+        } else {
+            fonts.draw_icon_centered(raster, x + 16, cy + 2, w - 32, vh, 30.0, th.sky_rgb, 220, rend.XI_FILE_VIDEO, 0)
+        }
+        raster.fill_circle_alpha(x + w / 2, cy + 2 + vh / 2, 18, 0x000000, 160)
+        fonts.draw_icon_centered(raster, x + w / 2 - 14, cy + 2 + vh / 2 - 14, 28, 28, 16.0, 0xFFFFFF, 255, rend.XI_PLAY, 0)
+        vi_s := core.sel_s(pv.summary.len > 0, pv.summary + "", pv.format + " Video")
+        _ := fonts.draw_mono_text_cy(raster, x + 22, cy + vh + 8, 16, 10.2, th.fg_rgb, 230, false, &vi_s, x + 18, cy + vh + 6, x + w - 18, cy + vh + 24)
+        vt_s := format_duration_ms(pv.duration_ms) + core.sel_s(pv.acodec_name.len > 0, " · " + pv.acodec_name, "")
+        _ := fonts.draw_mono_text_cy(raster, x + 22, cy + vh + 24, 16, 9.8, th.muted_rgb, 210, false, &vt_s, x + 18, cy + vh + 22, x + w - 18, cy + box_h)
+    } else if pv.kind == PREV_ARCHIVE {
+        hdr_a := pv.format + " · " + str(pv.archive_count) + " entries · " + core.format_bytes(pv.archive_total_bytes)
+        _ := fonts.draw_ui_text_cy(raster, x + 22, cy + 10, 18, 10.4, th.accent_rgb, 245, true, &hdr_a, x + 18, cy + 8, x + w - 18, cy + 28)
+        $ly := cy + 30
+        for i in 0:pv.archive_entries.len {
+            if ly + 17 > cy + box_h - 6 { <- }
+            cn := core.utf8_truncate_chars(&pv.archive_entries[i].name, 32)
+            _ := fonts.draw_mono_text_cy(raster, x + 22, ly, 15, 10.0, core.sel_i(pv.archive_entries[i].is_dir, th.sky_rgb, th.fg_rgb), 225, false, &cn, x + 18, ly, x + w - 18, ly + 17)
+            ly += 17
+        }
+    } else if pv.kind == PREV_PDF {
+        fonts.draw_icon_centered(raster, x + 16, cy + 22, w - 32, 42, 28.0, th.danger_rgb, 235, rend.XI_FILE_TEXT, 0)
+        p_s := "PDF " + pv.pdf_version + " · " + str(pv.pdf_pages) + " pages"
+        _ := fonts.draw_mono_text_cy(raster, x + 24, cy + 72, 18, 10.6, th.fg_rgb, 235, true, &p_s, x + 18, cy + 70, x + w - 18, cy + 92)
+        if pv.pdf_title.len > 0 {
+            pt := core.utf8_truncate_chars(&pv.pdf_title, 32)
+            _ := fonts.draw_ui_text_cy(raster, x + 24, cy + 92, 18, 10.2, th.muted_rgb, 220, false, &pt, x + 18, cy + 90, x + w - 18, cy + 112)
+        }
+    } else if g.lines.len > 0 {
+        $ly := cy + 10
+        fsz := core.sel_i(g.is_hex, 95, 104)
+        for i in 0:g.lines.len {
+            if ly + 16 > cy + box_h - 6 { <- }
+            ln_txt := core.utf8_truncate_chars(&g.lines[i], core.sel_i(g.is_hex, 38, 34))
+            _ := fonts.draw_mono_text_cy(raster, x + 22, ly, 15, f64(fsz) / 10.0, core.sel_i(g.is_hex, th.muted_rgb, th.fg_rgb), 235, false, &ln_txt, x + 18, ly, x + w - 18, ly + 16)
+            ly += 16
+        }
+    } else {
+        emp := core.sel_s(app.loc == "zh-CN", "暂无预览", "No preview")
+        _ := fonts.draw_ui_text_cy(raster, x + 24, cy + 14, 18, 11.0, th.muted_rgb, 180, false, &emp, x + 18, cy, x + w - 18, cy + 40)
+    }
+
+    // Quiet attached-only Tags row below preview
+    cy += box_h + 14
+    assigned := app.engine.entry_tags(&g.path)
+    $tx := x + 14
+    for ai in 0:assigned.len {
+        td := app.tag_by_id(assigned[ai])
+        if td.id <= 0 { -> }
+        tlbl := core.utf8_truncate_chars(&td.name, 10)
+        pw := fonts.ui_text_width_styled(10.5, true, &tlbl) + 20
+        if tx + pw > x + w - 70 { <- }
+        raster.fill_rounded_rect(tx, cy, pw, 22, 11, core.blend_rgb(td.color_rgb, th.surface_bg, 68))
+        raster.fill_circle(tx + 9, cy + 11, 3, td.color_rgb)
+        _ := fonts.draw_ui_text_cy(raster, tx + 16, cy, 22, 10.5, th.fg_rgb, 250, true, &tlbl, tx + 14, cy, tx + pw - 4, cy + 22)
+        tx += pw + 6
+    }
+    add_lbl := core.sel_s(app.loc == "zh-CN", "+ 标签", "+ Tag")
+    draw_button_box(raster, fonts, th, tx, cy, 56, 22, 11, add_lbl, false, core.rect_contains(tx, cy, 56, 22, app.hover_x, app.hover_y), false)
+
+    // Quiet XUOS cross-volume move buttons when writable on XUOS
+    if is_xuos && is_xuos_writable_path(&g.path) {
+        cy += 30
+        cv := xuos_vol_tag(&g.path)
+        bw := (w - 40) / 3
+        draw_button_box(raster, fonts, th, x + 14, cy, bw, 22, 5, "->/tmp", cv == 1, core.rect_contains(x + 14, cy, bw, 22, app.hover_x, app.hover_y), false)
+        draw_button_box(raster, fonts, th, x + 20 + bw, cy, bw, 22, 5, "->NVMe", cv == 2, core.rect_contains(x + 20 + bw, cy, bw, 22, app.hover_x, app.hover_y), false)
+        draw_button_box(raster, fonts, th, x + 26 + bw * 2, cy, bw, 22, 5, "->SATA", cv == 3, core.rect_contains(x + 26 + bw * 2, cy, bw, 22, app.hover_x, app.hover_y), false)
+    }
+}

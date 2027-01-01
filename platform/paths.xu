@@ -1,0 +1,441 @@
+@folio/platform
+
+core #folio/core
+#os
+#strings
+
+pub fn try_read(path string, fallback string) string {
+    if xu_target_os() == PLAT_XUOS {
+        $tkind := -1
+        if path == "/proc/stat" { tkind = 0 }
+        else if path == "/proc/files" { tkind = 1 }
+        else if path == "/proc/app_out" { tkind = 2 }
+        if tkind >= 0 {
+            raw := sys_native_telemetry(tkind)
+            if raw.len > 0 { << raw }
+            << fallback
+        }
+        vmo_data := vfs_native_read_vmo(&path)
+        if vmo_data.len > 0 { << vmo_data }
+    }
+    << os.read(path) >>> (err) {
+        _ := err
+        << fallback
+    }
+}
+
+pub fn atomic_write_file(path string, data string) bool {
+    if path.len == 0 { << false }
+    if xu_target_os() == PLAT_XUOS {
+        _ := os.write(path + "", data + "") >>> (err) {
+            _ := err
+            << false
+        }
+        << true
+    }
+    tmp := path + ".folio.tmp"
+    _ := os.write(tmp + "", data + "") >>> (err) {
+        _ := err
+        << false
+    }
+    _ := os.rename(tmp + "", path + "") >>> (err) {
+        _ := err
+        _ := os.remove(tmp + "") >>> (e2) {
+            _ := e2
+            << false
+        }
+        _ := os.write(path + "", data + "") >>> (e3) {
+            _ := e3
+            << false
+        }
+        << true
+    }
+    << true
+}
+
+pub fn platform_data_dir() string {
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << "/tmp" }
+    ov := strings.trim_space(&os.getenv("FOLIO_CONFIG_DIR"))
+    if ov.len > 0 { << ov }
+    home := os.getenv("HOME")
+    if os_id == PLAT_MACOS {
+        if home.len > 0 { << home + "/Library/Application Support/Folio" }
+        << "/tmp/folio"
+    }
+    if os_id == PLAT_LINUX {
+        xdg := os.getenv("XDG_CONFIG_HOME")
+        if xdg.len > 0 { << xdg + "/folio" }
+        if home.len > 0 { << home + "/.config/folio" }
+        << "/tmp/folio"
+    }
+    if os_id == PLAT_WINDOWS {
+        appd := os.getenv("APPDATA")
+        if appd.len > 0 { << appd + "\\Folio" }
+        if home.len > 0 { << home + "\\.folio" }
+        << "Folio"
+    }
+    << "/tmp/folio"
+}
+
+pub fn platform_cache_dir() string {
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << "/tmp" }
+    ov := strings.trim_space(&os.getenv("FOLIO_CACHE_DIR"))
+    if ov.len > 0 { << ov }
+    home := os.getenv("HOME")
+    if os_id == PLAT_MACOS {
+        if home.len > 0 { << home + "/Library/Caches/Folio" }
+        << "/tmp/folio-cache"
+    }
+    if os_id == PLAT_LINUX {
+        xdg := os.getenv("XDG_CACHE_HOME")
+        if xdg.len > 0 { << xdg + "/folio" }
+        if home.len > 0 { << home + "/.cache/folio" }
+        << "/tmp/folio-cache"
+    }
+    if os_id == PLAT_WINDOWS {
+        lad := os.getenv("LOCALAPPDATA")
+        if lad.len > 0 { << lad + "\\Folio\\cache" }
+        if home.len > 0 { << home + "\\.folio\\cache" }
+        << "FolioCache"
+    }
+    << "/tmp/folio-cache"
+}
+
+pub fn platform_db_path() string {
+    if xu_target_os() == PLAT_XUOS { << ":memory:" }
+    ov := strings.trim_space(&os.getenv("FOLIO_DB_PATH"))
+    if ov.len > 0 { << ov }
+    dir := platform_cache_dir()
+    name := "index.fidx"
+    << plat_join_path(&dir, &name)
+}
+
+pub fn platform_ensure_dir(dir string) bool {
+    if xu_target_os() == PLAT_XUOS || dir.len == 0 { << true }
+    _ := os.mkdir_all(dir + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn platform_expand_path(path &string) string {
+    if xu_target_os() == PLAT_XUOS || path.len == 0 { << *path + "" }
+    if *path == "~" {
+        home := os.getenv("HOME")
+        if home.len > 0 { << home }
+        << *path + ""
+    }
+    if core.starts_with(path, "~/") {
+        home := os.getenv("HOME")
+        if home.len > 0 { << home + (*path)[1 : path.len] }
+    }
+    << *path + ""
+}
+
+pub fn plat_is_win() bool {
+    << xu_target_os() == PLAT_WINDOWS
+}
+
+pub fn plat_sep() string {
+    if plat_is_win() { << "\\" }
+    << "/"
+}
+
+pub fn plat_norm_path(p &string) string {
+    if p.len == 0 { << "" }
+    $s := *p + ""
+    if s.len > 1 {
+        while s.len > 1 {
+            last := s[s.len - 1] & 255
+            if last == 47 || last == 92 {
+                if s.len == 3 && (s[1] & 255) == 58 { <- }
+                s = s[0 : s.len - 1]
+            } else {
+                <-
+            }
+        }
+    }
+    << s
+}
+
+pub fn plat_join_path(dir &string, name &string) string {
+    if dir.len == 0 { << *name + "" }
+    if name.len == 0 { << *dir + "" }
+    last := (*dir)[dir.len - 1] & 255
+    if last == 47 || last == 92 {
+        << (*dir) + (*name)
+    }
+    << (*dir) + plat_sep() + (*name)
+}
+
+pub fn plat_basename(path &string) string {
+    s := plat_norm_path(path)
+    if s.len == 0 || s == "/" { << s }
+    sl := core.last_index_of_byte(&s, 47)
+    bs := core.last_index_of_byte(&s, 92)
+    sep := core.max_i(sl, bs)
+    if sep >= 0 && sep + 1 < s.len {
+        << s[sep + 1 : s.len]
+    }
+    << s
+}
+
+pub fn plat_parent_dir(path &string) string {
+    s := plat_norm_path(path)
+    if s.len == 0 || s == "/" { << "/" }
+    if s.len == 3 && (s[1] & 255) == 58 { << s }
+    sl := core.last_index_of_byte(&s, 47)
+    bs := core.last_index_of_byte(&s, 92)
+    sep := core.max_i(sl, bs)
+    if sep < 0 { << "" }
+    if sep == 0 { << "/" }
+    if sep == 2 && (s[1] & 255) == 58 { << s[0:3] }
+    << s[0:sep]
+}
+
+pub fn plat_ext(name &string) string {
+    << core.ext_from_name(name)
+}
+
+pub fn platform_active_config_path() string {
+    if xu_target_os() == PLAT_XUOS { << "/tmp/folio.conf" }
+    dir := platform_data_dir()
+    name := "config.xun"
+    << plat_join_path(&dir, &name)
+}
+
+pub fn platform_session_path() string {
+    if xu_target_os() == PLAT_XUOS { << "/tmp/folio_session.xun" }
+    dir := platform_data_dir()
+    name := "session.xun"
+    << plat_join_path(&dir, &name)
+}
+
+pub fn platform_system_config_path() string {
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << "/tmp/xu/system.xun" }
+    ov := strings.trim_space(&os.getenv("XU_SYSTEM_CONFIG"))
+    if ov.len > 0 { << ov }
+    if os_id == PLAT_WINDOWS {
+        ad := os.getenv("APPDATA")
+        if ad.len > 0 { << ad + "\\Xu\\system.xun" }
+        << "Xu\\system.xun"
+    }
+    xdg := strings.trim_space(&os.getenv("XDG_CONFIG_HOME"))
+    if xdg.len > 0 { << xdg + "/xu/system.xun" }
+    home := os.getenv("HOME")
+    if home.len > 0 { << home + "/.config/xu/system.xun" }
+    << "/tmp/xu/system.xun"
+}
+
+pub fn platform_load_config() core.FolioConfig {
+    $cfg := core.config_default()
+    if xu_target_os() == PLAT_XUOS {
+        etc_sys := try_read("/etc/xu/system.xun", "")
+        if etc_sys.len > 0 { core.apply_system_config_xun($&cfg, &etc_sys) }
+        tmp_sys := try_read("/tmp/xu/system.xun", "")
+        if tmp_sys.len > 0 { core.apply_system_config_xun($&cfg, &tmp_sys) }
+    } else {
+        sys_raw := try_read(platform_system_config_path(), "")
+        if sys_raw.len > 0 { core.apply_system_config_xun($&cfg, &sys_raw) }
+    }
+    app_raw := try_read(platform_active_config_path(), "")
+    if app_raw.len > 0 {
+        $app_cfg := core.parse_config_xun(&app_raw)
+        if app_cfg.locale.len == 0 { app_cfg.locale = cfg.locale + "" }
+        << app_cfg
+    }
+    << cfg
+}
+
+pub fn platform_save_config(cfg &core.FolioConfig) bool {
+    if xu_target_os() != PLAT_XUOS {
+        _ := platform_ensure_dir(platform_data_dir())
+    }
+    << atomic_write_file(platform_active_config_path(), core.serialize_config_xun(cfg))
+}
+
+pub fn platform_load_session() string {
+    << try_read(platform_session_path(), "")
+}
+
+pub fn platform_save_session(content &string) bool {
+    if xu_target_os() != PLAT_XUOS {
+        _ := platform_ensure_dir(platform_data_dir())
+    }
+    << atomic_write_file(platform_session_path(), *content + "")
+}
+
+pub fn platform_shared_assets_dirs() []string {
+    $out := []string{}
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << out }
+    env := strings.trim_space(&os.getenv("XU_ASSETS_DIR"))
+    if env.len > 0 { out.push(env) }
+    home := os.getenv("HOME")
+    if os_id == PLAT_MACOS {
+        if home.len > 0 { out.push(home + "/Library/Application Support/Xu/assets") }
+        out.push("/Library/Application Support/Xu/assets")
+        out.push("/opt/homebrew/share/assets")
+        out.push("/opt/homebrew/share/xu-assets")
+        out.push("/usr/local/share/assets")
+        out.push("/usr/local/share/xu-assets")
+    } else if os_id == PLAT_WINDOWS {
+        lad := os.getenv("LOCALAPPDATA")
+        if lad.len > 0 { out.push(lad + "\\Xu\\assets") }
+        pd := os.getenv("ProgramData")
+        if pd.len > 0 { out.push(pd + "\\Xu\\assets") }
+    } else {
+        xdg := strings.trim_space(&os.getenv("XDG_DATA_HOME"))
+        if xdg.len > 0 { out.push(xdg + "/xu/assets") }
+        if home.len > 0 { out.push(home + "/.local/share/xu/assets") }
+        out.push("/usr/share/xu/assets")
+        out.push("/usr/local/share/assets")
+        out.push("/usr/local/share/xu-assets")
+    }
+    out.push("../assets")
+    out.push("../xu-assets")
+    out.push("../../assets")
+    out.push("../../xu-assets")
+    << out
+}
+
+fn find_asset_path(name &string) string {
+    if xu_target_os() == PLAT_XUOS {
+        xp := "/etc/xu/" + (*name)
+        if fs_exists(&xp) { << xp }
+        << "/etc/" + (*name)
+    }
+    e1 := strings.trim_space(&os.getenv("FOLIO_ASSETS"))
+    if e1.len > 0 {
+        p := plat_join_path(&e1, name)
+        if fs_exists(&p) { << p }
+        f_sub := "fonts/" + (*name)
+        pf := plat_join_path(&e1, &f_sub)
+        if fs_exists(&pf) { << pf }
+        b_sub := "brand/" + (*name)
+        pb := plat_join_path(&e1, &b_sub)
+        if fs_exists(&pb) { << pb }
+    }
+    e2 := strings.trim_space(&os.getenv("FOLIO_ASSETS_DIR"))
+    if e2.len > 0 {
+        p := plat_join_path(&e2, name)
+        if fs_exists(&p) { << p }
+        f_sub := "fonts/" + (*name)
+        pf := plat_join_path(&e2, &f_sub)
+        if fs_exists(&pf) { << pf }
+        b_sub := "brand/" + (*name)
+        pb := plat_join_path(&e2, &b_sub)
+        if fs_exists(&pb) { << pb }
+    }
+    args := os.args()
+    if args.len > 0 && args[0].len > 0 {
+        ed := plat_parent_dir(&args[0])
+        if ed.len > 0 {
+            a1 := "assets/" + (*name)
+            c1 := plat_join_path(&ed, &a1)
+            if fs_exists(&c1) { << c1 }
+            up := plat_parent_dir(&ed)
+            if up.len > 0 {
+                ra := "Resources/assets/" + (*name)
+                cr := plat_join_path(&up, &ra)
+                if fs_exists(&cr) { << cr }
+                r0 := "Resources/" + (*name)
+                c0 := plat_join_path(&up, &r0)
+                if fs_exists(&c0) { << c0 }
+            }
+        }
+    }
+    cands := [
+        "assets/" + (*name),
+        "../assets/" + (*name),
+        "../Resources/" + (*name)
+    ]
+    for i in 0:cands.len {
+        if fs_exists(&cands[i]) { << cands[i] }
+    }
+    shared := platform_shared_assets_dirs()
+    f_rel := "fonts/" + (*name)
+    t_rel := "tables/" + (*name)
+    b_rel := "brand/" + (*name)
+    for i in 0:shared.len {
+        p_f := plat_join_path(&shared[i], &f_rel)
+        if fs_exists(&p_f) { << p_f }
+        p_t := plat_join_path(&shared[i], &t_rel)
+        if fs_exists(&p_t) { << p_t }
+        p_b := plat_join_path(&shared[i], &b_rel)
+        if fs_exists(&p_b) { << p_b }
+        p_r := plat_join_path(&shared[i], name)
+        if fs_exists(&p_r) { << p_r }
+    }
+    etc_xu := "/etc/xu/" + (*name)
+    if fs_exists(&etc_xu) { << etc_xu }
+    etc_p := "/etc/" + (*name)
+    if fs_exists(&etc_p) { << etc_p }
+    << "assets/" + (*name)
+}
+
+fn system_font_fallback_bytes(name &string) string {
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS { << "" }
+    $cands := []string{}
+    if os_id == PLAT_MACOS {
+        if *name == "mono.ttf" { cands = ["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"] }
+        else if *name == "font.ttf" { cands = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"] }
+        else if *name == "cjk.ttf" { cands = ["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc"] }
+    } else if os_id == PLAT_LINUX {
+        if *name == "mono.ttf" { cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"] }
+        else if *name == "font.ttf" { cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"] }
+        else if *name == "cjk.ttf" { cands = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"] }
+    } else if os_id == PLAT_WINDOWS {
+        $wd := os.getenv("WINDIR")
+        if wd.len == 0 { wd = "C:\\Windows" }
+        if *name == "mono.ttf" { cands = [wd + "\\Fonts\\CascadiaMono.ttf", wd + "\\Fonts\\consola.ttf"] }
+        else if *name == "font.ttf" { cands = [wd + "\\Fonts\\segoeui.ttf", wd + "\\Fonts\\arial.ttf"] }
+        else if *name == "cjk.ttf" { cands = [wd + "\\Fonts\\msyh.ttc", wd + "\\Fonts\\simhei.ttf"] }
+    }
+    for i in 0:cands.len {
+        raw := try_read(cands[i] + "", "")
+        if raw.len > 500 { << raw }
+    }
+    << ""
+}
+
+pub fn platform_read_asset_bytes(name string) string {
+    if xu_target_os() == PLAT_XUOS {
+        << try_read("/etc/" + name, "")
+    }
+    p := find_asset_path(&name)
+    raw := try_read(p, "")
+    if raw.len > 500 { << raw }
+    << system_font_fallback_bytes(&name)
+}
+
+pub fn platform_favorite_dirs() []FavoriteDir {
+    $out := []FavoriteDir{}
+    if xu_target_os() == PLAT_XUOS {
+        out.push(FavoriteDir{label: "All Files", path: "/", icon_cp: 0xE9C6})
+        out.push(FavoriteDir{label: "/bin", path: "/bin", icon_cp: 0xE9C7})
+        out.push(FavoriteDir{label: "/etc", path: "/etc", icon_cp: 0xE9C7})
+        out.push(FavoriteDir{label: "/tmp", path: "/tmp", icon_cp: 0xE9C7})
+        out.push(FavoriteDir{label: "/apps", path: "/apps", icon_cp: 0xE9C7})
+        << out
+    }
+    $home := os.getenv("HOME")
+    if home.len == 0 { home = os.getenv("USERPROFILE") }
+    if home.len == 0 { home = platform_initial_cwd() }
+    out.push(FavoriteDir{label: "Home", path: home + "", icon_cp: 0xEA03})
+    desk_nm := "Desktop"
+    desk := plat_join_path(&home, &desk_nm)
+    if fs_is_dir(&desk) { out.push(FavoriteDir{label: "Desktop", path: desk, icon_cp: 0xE9C6}) }
+    doc_nm := "Documents"
+    docs := plat_join_path(&home, &doc_nm)
+    if fs_is_dir(&docs) { out.push(FavoriteDir{label: "Documents", path: docs, icon_cp: 0xE9BC}) }
+    dl_nm := "Downloads"
+    dls := plat_join_path(&home, &dl_nm)
+    if fs_is_dir(&dls) { out.push(FavoriteDir{label: "Downloads", path: dls, icon_cp: 0xE9C7}) }
+    << out
+}

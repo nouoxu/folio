@@ -1,0 +1,38 @@
+@main
+
+idx #folio/index
+
+fn assert_eq_i(got int, want int, msg string) {
+    if got != want {
+        eprintln("FAIL: " + msg + " (got " + str(got) + ", want " + str(want) + ")")
+        <<< 1
+    }
+}
+
+fn assert_true(cond bool, msg string) {
+    if !cond {
+        eprintln("FAIL: " + msg)
+        <<< 1
+    }
+}
+
+fn main() int {
+    pq1 := idx.parse_query(&"#important ext:xu,md size:>1kb -draft \"hello world\"")
+    assert_eq_i(pq1.groups.len, 1, "single AND group")
+    assert_true(pq1.groups[0].clauses.len >= 5, "parsed 5 clauses")
+    chips := idx.query_describe_chips(&pq1)
+    assert_true(chips.len >= 4, "chips generated")
+
+    pq2 := idx.parse_query(&"foo | bar")
+    assert_eq_i(pq2.groups.len, 2, "OR split into 2 groups")
+
+    pq3 := idx.parse_query(&"标签:设计 类型:code content:needle")
+    assert_eq_i(pq3.groups.len, 1, "localized query group")
+    assert_true(pq3.has_content, "content flag set")
+
+    pq4 := idx.parse_query(&"*.rs re:^main in:src/ mtime:<7d")
+    assert_true(pq4.groups[0].clauses.len >= 4, "glob/regex/in/mtime clauses")
+
+    println("PASS: query_test (structured DSL, CJK aliases, OR/exclude/phrase/content)")
+    << 0
+}

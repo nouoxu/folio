@@ -1,0 +1,200 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+rend #folio/render
+#time
+
+pub const SUPPORT_EMAIL = "support@ripetap.com"
+pub const SPONSOR_KOFI_URL = "https://ko-fi.com/ripetap"
+
+fn is_zh_locale(loc &string) bool {
+    if loc.len >= 2 {
+        c0 := (*loc)[0] & 255
+        c1 := (*loc)[1] & 255
+        if (c0 == 122 || c0 == 90) && (c1 == 104 || c1 == 72) {
+            << true
+        }
+    }
+    << false
+}
+
+pub fn about_modal_rect(app &FolioApp) core.Rect {
+    mw := 460
+    mh := 268
+    << core.Rect{x: (app.width - mw) / 2, y: (app.height - mh) / 2, w: mw, h: mh}
+}
+
+pub fn sponsor_modal_rect(app &FolioApp) core.Rect {
+    mw := 380
+    mh := 468
+    << core.Rect{x: (app.width - mw) / 2, y: (app.height - mh) / 2, w: mw, h: mh}
+}
+
+pub fn (a $&FolioApp) ensure_sponsor_qr_loaded() {
+    if !a.sponsor_loaded {
+        a.sponsor_img = plat.platform_load_sponsor_qr()
+        a.sponsor_loaded = true
+    }
+}
+
+pub fn render_about_modal(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    th := &app.theme
+    raster.fill_rect_alpha(0, 0, app.width, app.height, 0x000000, 148)
+    r := about_modal_rect(app)
+    raster.fill_rounded_rect(r.x + 3, r.y + 6, r.w, r.h, 12, 0x000000)
+    raster.fill_rounded_rect(r.x, r.y, r.w, r.h, 12, th.elevated_bg)
+    raster.draw_rounded_border(r.x, r.y, r.w, r.h, 12, th.border_rgb)
+
+    // Brand badge + Title
+    if app.logo_img.width > 0 {
+        raster.blit_rgba_scaled(&app.logo_img.rgba, app.logo_img.width, app.logo_img.height, r.x + 22, r.y + 22, 42, 42)
+    } else {
+        raster.fill_rounded_rect(r.x + 22, r.y + 22, 42, 42, 10, th.sky_rgb)
+        fl_s := "FL"
+        _ := fonts.draw_ui_text_cy(raster, r.x + 31, r.y + 22, 42, 16.0, 0x0A090D, 255, true, &fl_s, r.x + 22, r.y + 22, r.x + 64, r.y + 64)
+    }
+    ttl := "归藏 · Folio v" + core.FOLIO_VERSION
+    _ := fonts.draw_ui_text_cy(raster, r.x + 78, r.y + 22, 24, 16.0, th.fg_rgb, 255, true, &ttl, r.x + 76, r.y + 20, r.x + r.w - 22, r.y + 48)
+    sub := "org.xulang.folio  ·  FolioIdx v1  ·  MIT License"
+    _ := fonts.draw_ui_text_cy(raster, r.x + 78, r.y + 46, 18, 11.2, th.muted_rgb, 240, false, &sub, r.x + 76, r.y + 44, r.x + r.w - 22, r.y + 66)
+
+    // Divider
+    raster.fill_rect(r.x + 22, r.y + 82, r.w - 44, 1, th.border_rgb)
+
+    // Feedback email card
+    flbl := "客户使用反馈邮箱 / Customer Feedback:"
+    _ := fonts.draw_ui_text_cy(raster, r.x + 22, r.y + 96, 20, 11.8, th.muted_rgb, 240, false, &flbl, r.x + 20, r.y + 94, r.x + r.w - 22, r.y + 118)
+    raster.fill_rounded_rect(r.x + 22, r.y + 122, r.w - 44, 42, 8, th.surface_bg)
+    raster.draw_rounded_border(r.x + 22, r.y + 122, r.w - 44, 42, 8, th.border_rgb)
+    mail_s := SUPPORT_EMAIL
+    _ := fonts.draw_mono_text_cy(raster, r.x + 34, r.y + 122, 42, 13.0, th.accent_rgb, 255, true, &mail_s, r.x + 30, r.y + 122, r.x + r.w - 110, r.y + 164)
+    draw_button_box(raster, fonts, th, r.x + r.w - 102, r.y + 129, 68, 28, 6, "复制", false, core.rect_contains(r.x + r.w - 102, r.y + 129, 68, 28, app.hover_x, app.hover_y), false)
+
+    // Action row: Gold Sponsor button, App Store button, Close button
+    by := r.y + r.h - 56
+    sx := r.x + 22
+    sw := 148
+    // Gold sponsor button
+    shov := core.rect_contains(sx, by, sw, 36, app.hover_x, app.hover_y)
+    sbg := core.sel_i(shov, 0xF59E0B, 0xD97706)
+    raster.fill_rounded_rect(sx, by, sw, 36, 7, sbg)
+    sp_lbl := core.sel_s(is_zh_locale(&app.loc), "赞赏支持 · Sponsor", "Sponsor · Ko-fi")
+    stw := fonts.ui_text_width_styled(12.0, true, &sp_lbl)
+    _ := fonts.draw_ui_text_cy(raster, sx + core.max_i(6, (sw - stw) / 2), by, 36, 12.0, 0xFFFFFF, 255, true, &sp_lbl, sx + 4, by, sx + sw - 4, by + 36)
+
+    draw_button_box(raster, fonts, th, sx + sw + 12, by, 130, 36, 7, "锐派应用商店", false, core.rect_contains(sx + sw + 12, by, 130, 36, app.hover_x, app.hover_y), false)
+    draw_button_box(raster, fonts, th, r.x + r.w - 106, by, 84, 36, 7, "关闭", false, core.rect_contains(r.x + r.w - 106, by, 84, 36, app.hover_x, app.hover_y), false)
+}
+
+pub fn render_sponsor_modal(a &FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    r := sponsor_modal_rect(a)
+    th := &a.theme
+    raster.fill_rect_alpha(0, 0, a.width, a.height, 0x000000, 156)
+    raster.fill_rounded_rect(r.x + 3, r.y + 6, r.w, r.h, 14, 0x000000)
+    raster.fill_rounded_rect(r.x, r.y, r.w, r.h, 14, th.elevated_bg)
+    raster.draw_rounded_border(r.x, r.y, r.w, r.h, 14, 0xD97706)
+
+    // Gold header
+    raster.fill_rounded_rect(r.x + 20, r.y + 18, r.w - 40, 36, 8, 0xD97706)
+    hdr := "赞赏支持 · 锐派 (RipeTap)"
+    _ := fonts.draw_ui_text_cy(raster, r.x + 32, r.y + 18, 36, 13.5, 0xFFFFFF, 255, true, &hdr, r.x + 24, r.y + 18, r.x + r.w - 24, r.y + 54)
+
+    // White QR code frame
+    qbox := 268
+    qx := r.x + (r.w - qbox) / 2
+    qy := r.y + 68
+    raster.fill_rounded_rect(qx, qy, qbox, qbox, 10, 0xFFFFFF)
+    if a.sponsor_img.width > 0 {
+        raster.blit_rgba_scaled(&a.sponsor_img.rgba, a.sponsor_img.width, a.sponsor_img.height, qx + 8, qy + 8, qbox - 16, qbox - 16)
+    } else {
+        miss := "brand/sponsor_qr.png"
+        _ := fonts.draw_ui_text_cy(raster, qx + 56, qy + qbox / 2 - 10, 24, 12.0, 0x334155, 255, false, &miss, qx + 12, qy, qx + qbox - 12, qy + qbox)
+    }
+
+    cap := "“如果能得您的支持，我们会更加努力”"
+    ctw := fonts.ui_text_width_styled(12.2, false, &cap)
+    _ := fonts.draw_ui_text_cy(raster, r.x + core.max_i(16, (r.w - ctw) / 2), qy + qbox + 10, 22, 12.2, th.fg_rgb, 255, false, &cap, r.x + 12, qy + qbox + 8, r.x + r.w - 12, qy + qbox + 34)
+    lbl := "锐派 的赞赏码  ·  " + SUPPORT_EMAIL
+    ltw := fonts.ui_text_width_styled(11.2, false, &lbl)
+    _ := fonts.draw_ui_text_cy(raster, r.x + core.max_i(16, (r.w - ltw) / 2), qy + qbox + 34, 20, 11.2, 0xF59E0B, 255, false, &lbl, r.x + 12, qy + qbox + 32, r.x + r.w - 12, qy + qbox + 56)
+
+    by := r.y + r.h - 50
+    draw_button_box(raster, fonts, th, r.x + 22, by, 102, 32, 6, "返回关于", false, core.rect_contains(r.x + 22, by, 102, 32, a.hover_x, a.hover_y), false)
+    draw_button_box(raster, fonts, th, r.x + 134, by, 128, 32, 6, "Ko-fi (海外)", false, core.rect_contains(r.x + 134, by, 128, 32, a.hover_x, a.hover_y), false)
+    draw_button_box(raster, fonts, th, r.x + r.w - 108, by, 86, 32, 6, "关闭", false, core.rect_contains(r.x + r.w - 108, by, 86, 32, a.hover_x, a.hover_y), true)
+}
+
+pub fn handle_about_or_sponsor_click(a $&FolioApp, mx int, my int) bool {
+    if a.modal == MODAL_ABOUT {
+        r := about_modal_rect(a)
+        if !core.rect_contains(r.x, r.y, r.w, r.h, mx, my) {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(r.x + r.w - 102, r.y + 129, 68, 28, mx, my) {
+            em := SUPPORT_EMAIL
+            if plat.platform_is_xuos() { a.clip_req = em }
+            else { _ := plat.host_clipboard_set(&em) }
+            a.set_toast("已复制 " + SUPPORT_EMAIL, int(time.now() / 1000000))
+            << true
+        }
+        by := r.y + r.h - 56
+        sx := r.x + 22
+        if core.rect_contains(sx, by, 148, 36, mx, my) {
+            if !is_zh_locale(&a.loc) {
+                ku := SPONSOR_KOFI_URL
+                if plat.platform_open_url(&ku) {
+                    a.set_toast("Opened " + SPONSOR_KOFI_URL, int(time.now() / 1000000))
+                    << true
+                }
+            }
+            a.ensure_sponsor_qr_loaded()
+            a.modal = MODAL_SPONSOR
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(sx + 160, by, 130, 36, mx, my) {
+            if plat.platform_open_app_store() {
+                a.set_toast("Opened Xu App Store (assets)", int(time.now() / 1000000))
+            } else {
+                a.set_toast("Run: assets --store", int(time.now() / 1000000))
+            }
+            << true
+        }
+        if core.rect_contains(r.x + r.w - 106, by, 84, 36, mx, my) {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        << true
+    }
+    if a.modal == MODAL_SPONSOR {
+        r := sponsor_modal_rect(a)
+        by := r.y + r.h - 50
+        if !core.rect_contains(r.x, r.y, r.w, r.h, mx, my) || core.rect_contains(r.x + r.w - 108, by, 86, 32, mx, my) {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(r.x + 22, by, 102, 32, mx, my) {
+            a.modal = MODAL_ABOUT
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(r.x + 134, by, 128, 32, mx, my) {
+            ku := SPONSOR_KOFI_URL
+            if !plat.platform_is_xuos() && plat.platform_open_url(&ku) {
+                a.set_toast("Opened " + SPONSOR_KOFI_URL, int(time.now() / 1000000))
+            } else {
+                if plat.platform_is_xuos() { a.clip_req = ku }
+                else { _ := plat.host_clipboard_set(&ku) }
+                a.set_toast("Copied " + SPONSOR_KOFI_URL, int(time.now() / 1000000))
+            }
+            << true
+        }
+        << true
+    }
+    << false
+}

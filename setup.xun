@@ -1,0 +1,29 @@
+# Universal installer manifest for xu setup (XUPACK02)
+name: Folio
+id: org.xulang.folio
+version: !ver 0.1.0
+publisher: Xu Language Project
+description: Pure-Xu Cross-Platform File Explorer with Tags, Trigram Quick Search, and FolioIdx LSM Search Cache
+homepage: https://folio.xulang.org
+accent: 38BDF8
+license: LICENSE
+compression: zstd
+compression_level: 6
+bins:
+  - folio.exe
+add_to_path: !b true
+shortcuts: !b true
+desktop_shortcut: !b false
+terminal: !b false
+app_category: System;FileManager;Utility;
+prefix:
+  macos: ~/.local/share/folio
+  linux: ~/.local/share/folio
+  windows_user: "%LOCALAPPDATA%\\Folio"
+  windows_system: "%ProgramFiles%\\Folio"
+shared_assets:
+  id: org.xulang.assets
+  version: !ver 0.1.0
+  url: https://github.com/nouoxu/assets/releases/download/v0.1.0/assets-0.1.0.tar.gz
+  sha256: 64db6da7a008d14fecb2e593a2f959bf74c532034c322e180fb2a66b394a2f3a
+  compression: gzip

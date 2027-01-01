@@ -1,0 +1,65 @@
+@folio/core
+
+pub fn rgb_pack(r int, g int, b int) int {
+    cr := clamp_i(r, 0, 255)
+    cg := clamp_i(g, 0, 255)
+    cb := clamp_i(b, 0, 255)
+    << (cr << 16) | (cg << 8) | cb
+}
+
+pub fn blend_rgb(fg int, bg int, alpha int) int {
+    a := clamp_i(alpha, 0, 255)
+    inv := 255 - a
+    fr := (fg >> 16) & 255
+    fgc := (fg >> 8) & 255
+    fb := fg & 255
+    br := (bg >> 16) & 255
+    bgc := (bg >> 8) & 255
+    bb := bg & 255
+    r := (fr * a + br * inv + 127) / 255
+    g := (fgc * a + bgc * inv + 127) / 255
+    b := (fb * a + bb * inv + 127) / 255
+    << rgb_pack(r, g, b)
+}
+
+pub fn contrast_fg_for(bg int) int {
+    r := (bg >> 16) & 255
+    g := (bg >> 8) & 255
+    b := bg & 255
+    lum := r * 299 + g * 587 + b * 114
+    if lum >= 145000 { << 0x0A090D }
+    << 0xFFFFFF
+}
+
+fn hex_nibble(ch int) int {
+    c := ch & 255
+    if c >= 48 && c <= 57 { << c - 48 }
+    if c >= 65 && c <= 70 { << c - 55 }
+    if c >= 97 && c <= 102 { << c - 87 }
+    << -1
+}
+
+pub fn parse_hex_rgb(raw &string, def_rgb int) int {
+    $s := *raw + ""
+    if starts_with(&s, "#") { s = s[1 : s.len] }
+    else if starts_with(&s, "0x") || starts_with(&s, "0X") { s = s[2 : s.len] }
+    if s.len != 6 { << def_rgb }
+    $val := 0
+    for i in 0:6 {
+        n := hex_nibble(s[i])
+        if n < 0 { << def_rgb }
+        val = (val << 4) | n
+    }
+    << val
+}
+
+pub fn format_hex_rgb(rgb int) string {
+    hex := "0123456789ABCDEF"
+    $out := "#"
+    $shift := 20
+    while shift >= 0 {
+        out.push_byte(hex[(rgb >> shift) & 15] & 255)
+        shift -= 4
+    }
+    << out
+}

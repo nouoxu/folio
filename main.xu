@@ -1,0 +1,655 @@
+@main
+
+app #folio/app
+core #folio/core
+fi18n #folio/i18n
+idx #folio/index
+plat #folio/platform
+rend #folio/render
+store #folio/store
+#os
+#strings
+#time
+
+fn print_help() {
+    println("Folio (归藏) v" + core.FOLIO_VERSION + " — Pure-Xu File Explorer with Tags & FolioIdx Search Engine")
+    println("Usage:")
+    println("  folio [DIR]                         Open GUI file explorer")
+    println("  folio --version                     Print version")
+    println("  folio --caps                        Show platform capabilities")
+    println("  folio --index <DIR>                 Index directory into FolioIdx (.fidx + .fwal)")
+    println("  folio --search <QUERY> [--dir DIR] [--limit N] [--json]")
+    println("  folio --tag add <NAME> [HEX]        Create a tag preset")
+    println("  folio --tag apply <PATH> <NAME>     Attach a tag to a file/folder")
+    println("  folio --tag rm <PATH> <NAME>        Detach a tag from a file/folder")
+    println("  folio --tag list                    List all tags and counts")
+    println("  folio --db-stats                    Show FolioIdx cache store stats")
+    println("  folio --compact                     Compact WAL and pre-built trigrams into .fidx")
+    println("  folio --smoke                       Run self-test")
+    println("  folio --headless --screenshot <OUT.PNG> [--theme dark|light] [DIR]")
+}
+
+fn parse_tag_hex(s &string, fallback int) int {
+    $t := strings.trim_space(s)
+    if t.len > 0 && (t[0] & 255) == 35 { t = t[1:t.len] }
+    if t.len != 6 { << fallback }
+    $val := 0
+    for i in 0:6 {
+        c := t[i] & 255
+        $d := -1
+        if c >= 48 && c <= 57 { d = c - 48 }
+        else if c >= 65 && c <= 70 { d = c - 55 }
+        else if c >= 97 && c <= 102 { d = c - 87 }
+        if d < 0 { << fallback }
+        val = (val << 4) | d
+    }
+    << val
+}
+
+fn json_esc(s &string) string {
+    $out := ""
+    for i in 0:s.len {
+        c := (*s)[i] & 255
+        if c == 34 { out.push_str("\\\"") }
+        else if c == 92 { out.push_str("\\\\") }
+        else if c == 10 { out.push_str("\\n") }
+        else if c == 13 { out.push_str("\\r") }
+        else if c == 9 { out.push_str("\\t") }
+        else { out.push_byte(c) }
+    }
+    << out
+}
+
+fn raster_fnv_hash(r $&plat.SwRaster) u64 {
+    $h := (u64(0xcbf29ce4) << u64(32)) | u64(0x84222325)
+    base := r.pix_ptr()
+    total := r.width * r.height
+    unsafe {
+        p := base as usize
+        $i := 0
+        while i < total {
+            px := *((p + usize(i * 4)) as *raw u32)
+            h = (h ^ u64(px & u32(0xFFFFFF))) * u64(0x100000001b3)
+            i += 32
+        }
+    }
+    << h
+}
+
+fn run_xuos_mode() int {
+    $w := core.DEF_WIN_W
+    $h := core.DEF_WIN_H
+    _ := plat.fb_native_query_size($&w, $&h)
+    plat.set_fb_size(w, h)
+    $raster := plat.sw_raster_new(w, h)
+    if raster.fb_va == u64(0) && raster.pixels.len == 0 {
+        println("[XUFOLIO] failed to map zero-copy framebuffer")
+        << 1
+    }
+    $cfg := plat.platform_load_config()
+    cur_loc := plat.locale_native_get()
+    cfg.locale = cur_loc + ""
+    $st := app.app_new(w, h, cfg, "/", ":memory:")
+    st.apply_xuos_bootstrap_ipc()
+
+    mode_s := plat.sys_native_telemetry(6)
+    $is_smoke := core.index_of(&mode_s, "smoke", 0) >= 0
+    env_mode := os.getenv("XUOS_APP_MODE")
+    if core.index_of(&env_mode, "smoke", 0) >= 0 { is_smoke = true }
+    args := os.args()
+    for i in 0:args.len {
+        if core.index_of(&args[i], "smoke", 0) >= 0 { is_smoke = true }
+    }
+
+    $fonts := rend.font_context_new(st.cfg.font_size, 130, !is_smoke)
+    st.reload_view()
+    app.render_app($&st, $&raster, $&fonts)
+    raster.present_rows_native(0, h)
+
+    if is_smoke {
+        h1 := raster_fnv_hash($&raster)
+        st.toggle_dark_light()
+        app.render_app($&st, $&raster, $&fonts)
+        raster.present_rows_native(0, h)
+        h2 := raster_fnv_hash($&raster)
+
+        zcfb_ok := raster.fb_va != u64(0) && plat.try_read("/dev/fb0", "__RETIRED__") == "__RETIRED__"
+        $inp_probe := [32]u8{}
+        $ninp_ok := false
+        unsafe {
+            if plat.input_native_poll((($&inp_probe[0]) as *raw u8) as u64, 32) >= 0 &&
+               plat.try_read("/dev/input", "__RETIRED__") == "__RETIRED__" {
+                ninp_ok = true
+            }
+        }
+        zh := "zh-CN"
+        ja := "ja-JP"
+        fr := "fr-FR"
+        nloc_ok := cur_loc == "en-US" && !plat.locale_native_set(&zh) &&
+                   fi18n.tr_loc_str(&zh, "folio.title") == "归藏" &&
+                   fi18n.tr_loc_str(&fr, "folio.title") == "Folio" &&
+                   fi18n.tr_loc_str(&ja, "folio.sect.all") == "すべて"
+        npwr_ok := !plat.sys_native_power_ctrl(0)
+        $tcp_out := ""
+        tcp_w := "GET /"
+        nnet_ok := !plat.net_native_tcp_close() &&
+                   plat.net_native_tcp_read(16, $&tcp_out) == -4 &&
+                   plat.net_native_tcp_write(&tcp_w) == -4 &&
+                   plat.net_native_tcp_handle() == -4 &&
+                   plat.try_read("/dev/tcp", "__RETIRED__") == "__RETIRED__"
+        nvfs_ok := plat.try_write_tmp_denied()
+        t0 := plat.sys_native_telemetry(0)
+        ntel_ok := core.index_of(&t0, "abi=xuos", 0) >= 0 && core.index_of(&mode_s, "smoke", 0) >= 0
+        nipc_ok := st.boot_ipc_ok
+
+        h1_s := str(int(h1 & u64(0x7FFFFFFF)))
+        h2_s := str(int(h2 & u64(0x7FFFFFFF)))
+        println("[XUFOLIO] ABI=xuos zcfb=" + str(core.sel_i(zcfb_ok, 1, 0)) +
+                " ninp=" + str(core.sel_i(ninp_ok, 1, 0)) +
+                " nloc=" + str(core.sel_i(nloc_ok, 1, 0)) +
+                " npwr=" + str(core.sel_i(npwr_ok, 1, 0)) +
+                " nnet=" + str(core.sel_i(nnet_ok, 1, 0)) +
+                " nvfs=" + str(core.sel_i(nvfs_ok, 1, 0)) +
+                " ntel=" + str(core.sel_i(ntel_ok, 1, 0)) +
+                " nipc=" + str(core.sel_i(nipc_ok, 1, 0)) +
+                " h1=" + h1_s + " h2=" + h2_s + " OK")
+        if h1 == u64(0) || h1 == h2 || !zcfb_ok || !ninp_ok || !nloc_ok || !npwr_ok || !nnet_ok || !nvfs_ok || !ntel_ok || !nipc_ok {
+            << 3
+        }
+        st.send_xuos_exit_reply()
+        << 0
+    }
+
+    _ := plat.fb_native_set_cursor(0)
+    $ibuf := [256]u8{}
+    while !st.request_exit {
+        $got := 0
+        unsafe { got = plat.input_native_poll((($&ibuf[0]) as *raw u8) as u64, 256) }
+        $off := 0
+        while off + 16 <= got {
+            ek := int(ibuf[off]) | (int(ibuf[off + 1]) << 8)
+            ex := int(ibuf[off + 4]) | (int(ibuf[off + 5]) << 8)
+            ey := int(ibuf[off + 8]) | (int(ibuf[off + 9]) << 8)
+            ev := int(ibuf[off + 12]) | (int(ibuf[off + 13]) << 8) | (int(ibuf[off + 14]) << 16) | (int(ibuf[off + 15]) << 24)
+            off += 16
+            if ek == 1 { _ := st.handle_pointer_move(ex, ey, ev) }
+            else if ek == 2 { _ := st.handle_pointer_down(ex, ey, 0) }
+            else if ek == 3 { _ := st.handle_pointer_up(ex, ey) }
+            else if ek == 6 { _ := st.handle_key_down(ev & 0xFFFF, (ev >> 16) & 0xFF) }
+            else if ek == 7 { _ := st.handle_wheel(ev) }
+            else if ek == 13 { st.request_exit = true }
+        }
+        if st.needs_full_redraw {
+            app.render_app($&st, $&raster, $&fonts)
+            raster.present_rows_native(0, h)
+            st.needs_full_redraw = false
+        } else {
+            plat.platform_sleep_ms(8)
+        }
+    }
+    st.send_xuos_exit_reply()
+    << 0
+}
+
+fn rm_quiet(path string) {
+    _ := os.remove(path) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn run_hosted_smoke() int {
+    tmp_fidx := "/tmp/folio_smoke_test.fidx"
+    rm_quiet(tmp_fidx + "")
+    rm_quiet("/tmp/folio_smoke_test.fwal")
+    $db := store.open_cache_db(tmp_fidx + "")
+    rid := db.ensure_root("/tmp/folio_smoke_root")
+    e1 := store.IndexedEntry{
+        id: 0, root_id: rid, path: "/tmp/folio_smoke_root/report.md",
+        parent_dir: "/tmp/folio_smoke_root", name: "report.md",
+        name_lower: "report.md", ext: "md", kind: core.KIND_DOC,
+        is_dir: false, size: 2048, mtime_ns: 1000000000, mode: 420, ino: 777, gen: 1
+    }
+    e2 := store.IndexedEntry{
+        id: 0, root_id: rid, path: "/tmp/folio_smoke_root/归藏设计.xu",
+        parent_dir: "/tmp/folio_smoke_root", name: "归藏设计.xu",
+        name_lower: "归藏设计.xu", ext: "xu", kind: core.KIND_CODE,
+        is_dir: false, size: 4096, mtime_ns: 2000000000, mode: 420, ino: 778, gen: 1
+    }
+    db.upsert_single_entry(&e1)
+    db.upsert_single_entry(&e2)
+    tid := db.create_tag("smoke-tag", 0x38BDF8)
+    _ := db.attach_tag("/tmp/folio_smoke_root/report.md", tid, 777)
+
+    $eng := idx.search_engine_new(64)
+    eng.load_from_db(&db)
+    pack := eng.export_trigram_pack()
+    if !db.compact_with_trigrams(&pack) {
+        eprintln("[FOLIO] SMOKE FAIL compact_with_trigrams")
+        << 1
+    }
+    db.close()
+
+    $db2 := store.open_cache_db(tmp_fidx + "")
+    if !db2.has_persisted_trigrams() {
+        eprintln("[FOLIO] SMOKE FAIL persisted trigrams not ready")
+        << 1
+    }
+    $eng2 := idx.search_engine_new(64)
+    eng2.load_from_db_fast($&db2)
+    $us := 0
+    hits := eng2.search(&"归藏", &"", &[]int{}, 10, $&us)
+    if hits.len != 1 {
+        eprintln("[FOLIO] SMOKE FAIL cjk trigram search got " + str(hits.len))
+        << 1
+    }
+    hits_t := eng2.search(&"tag:smoke-tag rep", &"", &[]int{}, 10, $&us)
+    if hits_t.len != 1 {
+        eprintln("[FOLIO] SMOKE FAIL tag search got " + str(hits_t.len))
+        << 1
+    }
+    db2.close()
+    rm_quiet(tmp_fidx + "")
+    rm_quiet("/tmp/folio_smoke_test.fwal")
+
+    $cfg := plat.platform_load_config()
+    $st := app.app_new(core.DEF_WIN_W, core.DEF_WIN_H, cfg, ".", ":memory:")
+    $raster := plat.sw_raster_new(core.DEF_WIN_W, core.DEF_WIN_H)
+    $fonts := rend.font_context_new(st.cfg.font_size, 130, true)
+    st.reload_view()
+    app.render_app($&st, $&raster, $&fonts)
+    h1 := raster_fnv_hash($&raster)
+    st.toggle_dark_light()
+    app.render_app($&st, $&raster, $&fonts)
+    h2 := raster_fnv_hash($&raster)
+    if h1 == u64(0) || h2 == u64(0) || h1 == h2 {
+        eprintln("[FOLIO] SMOKE FAIL render hash")
+        << 1
+    }
+    println("[FOLIO] SMOKE OK backend=fidx-lsm ver=" + core.FOLIO_VERSION + " h1=" + str(int(h1 & u64(0x7FFFFFFF))) + " h2=" + str(int(h2 & u64(0x7FFFFFFF))))
+    << 0
+}
+
+fn run_hosted_gui(start_dir string, db_path string, theme_ov string, loc_ov string) int {
+    $cfg := plat.platform_load_config()
+    if theme_ov.len > 0 { cfg.theme_name = theme_ov }
+    if loc_ov.len > 0 { cfg.locale = loc_ov }
+    $st := app.app_new(core.DEF_WIN_W, core.DEF_WIN_H, cfg, start_dir + "", db_path + "")
+    $win := plat.host_desktop_window_empty()
+    ttl := fi18n.tr_loc_str(&st.loc, "folio.title") + " — Folio"
+    if !plat.host_desktop_open($&win, &ttl, core.DEF_WIN_W, core.DEF_WIN_H) {
+        << 1
+    }
+    $raster := plat.sw_raster_new(core.DEF_WIN_W, core.DEF_WIN_H)
+    $fonts := rend.font_context_new(st.cfg.font_size, 130, true)
+    st.reload_view()
+    $roots := [plat.plat_norm_path(&start_dir)]
+    st.indexer.start_background_scan(&db_path, &roots, &st.cfg.ignore_dirs)
+    app.render_app($&st, $&raster, $&fonts)
+    plat.host_desktop_present($&win, $&raster)
+    st.needs_full_redraw = false
+
+    while !st.request_exit {
+        $req_exit := false
+        evs := plat.host_desktop_poll_events($&win, $&req_exit)
+        if req_exit { st.request_exit = true }
+        $dirty := st.tick()
+        if evs.len >= 16 {
+            $pos := 0
+            while pos + 16 <= evs.len {
+                kind := (evs[pos] & 255) | ((evs[pos + 1] & 255) << 8)
+                x := (evs[pos + 4] & 255) | ((evs[pos + 5] & 255) << 8)
+                y := (evs[pos + 8] & 255) | ((evs[pos + 9] & 255) << 8)
+                val := (evs[pos + 12] & 255) | ((evs[pos + 13] & 255) << 8) | ((evs[pos + 14] & 255) << 16) | ((evs[pos + 15] & 255) << 24)
+                if kind == 1 {
+                    st.drag_mods = (val >> 16) & 0xFF
+                    if st.handle_pointer_move(x, y, val & 7) { dirty = true }
+                }
+                else if kind == 2 {
+                    btn := val & 7
+                    mods := (val >> 16) & 0xFF
+                    if btn == 2 { if st.handle_right_click(x, y) { dirty = true } }
+                    else { if st.handle_pointer_down(x, y, mods) { dirty = true } }
+                } else if kind == 3 {
+                    st.drag_mods = (val >> 16) & 0xFF
+                    if st.handle_pointer_up(x, y) { dirty = true }
+                }
+                else if kind == 6 {
+                    ch := val & 0xFFFF
+                    mods := (val >> 16) & 0xFF
+                    if st.handle_key_down(ch, mods) { dirty = true }
+                } else if kind == 7 { if st.handle_wheel(val) { dirty = true } }
+                else if kind == 8 {
+                    $lw := st.width
+                    $lh := st.height
+                    if plat.host_desktop_sync_raster(&win, $&raster, $&lw, $&lh) {
+                        st.width = lw
+                        st.height = lh
+                        fonts.set_render_scale(raster.eff_scale())
+                        dirty = true
+                    }
+                } else if kind == 10 {
+                    st.window_focused = val != 0
+                    dirty = true
+                } else if kind == 12 {
+                    if val >= 0 && val < win.pending_text.len {
+                        tx := win.pending_text[val] + ""
+                        if st.handle_text_input(&tx) { dirty = true }
+                    }
+                } else if kind == 13 { st.request_exit = true }
+                else if kind == 14 {
+                    if st.handle_external_os_drop(&win.pending_drops, st.hover_x, st.hover_y) { dirty = true }
+                } else if kind == 15 {
+                    st.ext_drop_hover = val != 0
+                    if !st.ext_drop_hover { st.clear_drag_target() }
+                    dirty = true
+                }
+                pos += 16
+            }
+        }
+        if st.request_minimize {
+            plat.host_desktop_minimize($&win)
+            st.request_minimize = false
+        }
+        if st.request_toggle_max {
+            st.window_maximized = plat.host_desktop_toggle_maximize($&win)
+            st.request_toggle_max = false
+            st.sync_win_ctrl_screen()
+            dirty = true
+        }
+        if st.request_toggle_pin {
+            _ := plat.host_desktop_set_always_on_top($&win, st.window_pinned)
+            st.request_toggle_pin = false
+        }
+        if st.request_window_drag {
+            plat.host_desktop_begin_window_drag($&win)
+            st.request_window_drag = false
+        }
+        if dirty || st.needs_full_redraw {
+            app.render_app($&st, $&raster, $&fonts)
+            plat.host_desktop_present($&win, $&raster)
+            st.needs_full_redraw = false
+        } else {
+            plat.platform_sleep_ms(12)
+        }
+    }
+    st.stop_preview_media()
+    st.save_session()
+    pack := st.engine.export_trigram_pack()
+    if pack.valid { _ := st.db.compact_with_trigrams(&pack) }
+    st.db.close()
+    plat.host_desktop_close($&win)
+    << 0
+}
+
+fn main() int {
+    if plat.platform_is_xuos() {
+        << run_xuos_mode()
+    }
+    args := os.args()
+    $db_path := plat.platform_db_path()
+    $dir_arg := ""
+    $theme_ov := ""
+    $loc_ov := ""
+    $headless := false
+    $open_about := false
+    $open_sponsor := false
+    $open_quicklook := false
+    $select_file := ""
+    $screenshot := ""
+    $index_dir := ""
+    $search_q := ""
+    $limit := 50
+    $json_out := false
+    $do_stats := false
+    $do_compact := false
+    $tag_cmd := ""
+    $tag_a := ""
+    $tag_b := ""
+    $tag_c := ""
+
+    $i := 1
+    while i < args.len {
+        a := args[i]
+        if a == "--help" || a == "-h" {
+            print_help()
+            << 0
+        } else if a == "--version" || a == "-v" {
+            println("Folio (归藏) v" + core.FOLIO_VERSION + " (org.xulang.folio)")
+            << 0
+        } else if a == "--caps" {
+            c := plat.platform_caps()
+            println("os=" + c.os_name + " hosted=" + str(c.is_hosted) + " gpu=" + c.gpu_backend + " backend=fidx-lsm db=" + db_path)
+            << 0
+        } else if a == "--smoke" {
+            << run_hosted_smoke()
+        } else if a == "--headless" {
+            headless = true
+        } else if a == "--about" {
+            open_about = true
+        } else if a == "--sponsor" {
+            open_sponsor = true
+        } else if a == "--quicklook" {
+            open_quicklook = true
+        } else if a == "--select" && i + 1 < args.len {
+            i += 1
+            select_file = args[i]
+        } else if a == "--json" {
+            json_out = true
+        } else if a == "--db-stats" {
+            do_stats = true
+        } else if a == "--compact" {
+            do_compact = true
+        } else if a == "--db" && i + 1 < args.len {
+            i += 1
+            db_path = args[i]
+        } else if a == "--dir" && i + 1 < args.len {
+            i += 1
+            dir_arg = args[i]
+        } else if a == "--theme" && i + 1 < args.len {
+            i += 1
+            theme_ov = args[i]
+        } else if a == "--locale" && i + 1 < args.len {
+            i += 1
+            loc_ov = args[i]
+        } else if a == "--screenshot" && i + 1 < args.len {
+            i += 1
+            screenshot = args[i]
+        } else if a == "--index" && i + 1 < args.len {
+            i += 1
+            index_dir = args[i]
+        } else if a == "--search" && i + 1 < args.len {
+            i += 1
+            search_q = args[i]
+        } else if a == "--limit" && i + 1 < args.len {
+            i += 1
+            limit = core.parse_int_def(&args[i], 50)
+        } else if a == "--tag" && i + 1 < args.len {
+            i += 1
+            tag_cmd = args[i]
+            if i + 1 < args.len {
+                ip1 := i + 1
+                if !core.starts_with(&args[ip1], "--") {
+                    i += 1
+                    tag_a = args[i]
+                }
+            }
+            if i + 1 < args.len {
+                ip2 := i + 1
+                if !core.starts_with(&args[ip2], "--") {
+                    i += 1
+                    tag_b = args[i]
+                }
+            }
+            if i + 1 < args.len {
+                ip3 := i + 1
+                if !core.starts_with(&args[ip3], "--") {
+                    i += 1
+                    tag_c = args[i]
+                }
+            }
+        } else if !core.starts_with(&a, "-") && dir_arg.len == 0 {
+            dir_arg = a
+        }
+        i += 1
+    }
+
+    if headless || screenshot.len > 0 {
+        $cfg := plat.platform_load_config()
+        if theme_ov.len > 0 { cfg.theme_name = theme_ov }
+        if loc_ov.len > 0 { cfg.locale = loc_ov }
+        $sdir := core.sel_s(dir_arg.len > 0, dir_arg + "", ".")
+        $st := app.app_new(core.DEF_WIN_W, core.DEF_WIN_H, cfg, sdir, ":memory:")
+        st.reload_view()
+        if select_file.len > 0 {
+            $ri := st.find_row_by_path(&select_file)
+            if ri < 0 {
+                for rj in 0:st.rows.len {
+                    if st.rows[rj].name == select_file {
+                        ri = rj
+                        <-
+                    }
+                }
+            }
+            if ri >= 0 {
+                tm := st.cur_tab_mut()
+                tm.sel_idx = ri
+                st.refresh_glance()
+            }
+        }
+        if open_sponsor {
+            st.ensure_sponsor_qr_loaded()
+            st.modal = app.MODAL_SPONSOR
+        } else if open_about {
+            st.modal = app.MODAL_ABOUT
+        } else if open_quicklook {
+            st.open_quicklook()
+        }
+        $raster := plat.sw_raster_new(core.DEF_WIN_W, core.DEF_WIN_H)
+        $fonts := rend.font_context_new(st.cfg.font_size, 130, true)
+        app.render_app($&st, $&raster, $&fonts)
+        if screenshot.len > 0 {
+            if !plat.host_desktop_save_png($&raster, &screenshot) { << 1 }
+            println("Saved screenshot: " + screenshot)
+        }
+        << 0
+    }
+
+    if index_dir.len > 0 {
+        $cfg := plat.platform_load_config()
+        $db := store.open_cache_db(db_path)
+        st := idx.scan_root_sync($&db, index_dir, &cfg.ignore_dirs, 250000, true)
+        $eng := idx.search_engine_new(core.max_i(256, st.files + st.dirs))
+        eng.load_from_db(&db)
+        pack := eng.export_trigram_pack()
+        _ := db.compact_with_trigrams(&pack)
+        db.close()
+        println("[FOLIO] indexed root=" + st.root_path + " files=" + str(st.files) + " dirs=" + str(st.dirs) + " skipped=" + str(st.skipped_dirs) + " trigrams=" + str(eng.name_tri.count + eng.path_tri.count) + " elapsed=" + str(st.elapsed_ms) + "ms")
+        << 0
+    }
+
+    if tag_cmd.len > 0 {
+        $db := store.open_cache_db(db_path)
+        if tag_cmd == "add" {
+            col := core.sel_i(tag_b.len > 0, parse_tag_hex(&tag_b, core.TAG_COLOR_SKY), core.TAG_COLOR_SKY)
+            tid := db.create_tag(tag_a, col)
+            $eng := idx.search_engine_new(256)
+            eng.load_from_db(&db)
+            pack := eng.export_trigram_pack()
+            _ := db.compact_with_trigrams(&pack)
+            db.close()
+            println("Created tag #" + str(tid) + ": " + tag_a)
+            << 0
+        }
+        if tag_cmd == "list" {
+            tags := db.list_tags()
+            for ti in 0:tags.len {
+                println("#" + str(tags[ti].id) + "\t" + tags[ti].name + "\t(" + str(tags[ti].file_count) + ")")
+            }
+            db.close()
+            << 0
+        }
+        $eng := idx.search_engine_new(256)
+        eng.load_from_db_fast($&db)
+        if tag_cmd == "apply" {
+            tid := eng.find_tag_id_by_name(&tag_b)
+            if tid <= 0 {
+                eprintln("folio: tag not found: " + tag_b)
+                << 1
+            }
+            $ok_m := false
+            meta := plat.fs_stat_meta(&tag_a, $&ok_m)
+            norm_a := plat.plat_norm_path(&tag_a)
+            _ := db.attach_tag(norm_a + "", tid, meta.ino)
+            _ := eng.attach_tag(&norm_a, tid)
+            pack := eng.export_trigram_pack()
+            _ := db.compact_with_trigrams(&pack)
+            db.close()
+            println("Tagged " + tag_a + " with #" + tag_b)
+            << 0
+        }
+        if tag_cmd == "rm" {
+            tid := eng.find_tag_id_by_name(&tag_b)
+            if tid <= 0 {
+                eprintln("folio: tag not found: " + tag_b)
+                << 1
+            }
+            norm_a := plat.plat_norm_path(&tag_a)
+            _ := db.detach_tag(norm_a + "", tid)
+            _ := eng.detach_tag(&norm_a, tid)
+            pack := eng.export_trigram_pack()
+            _ := db.compact_with_trigrams(&pack)
+            db.close()
+            println("Removed tag #" + tag_b + " from " + tag_a)
+            << 0
+        }
+        eprintln("folio: unknown --tag command: " + tag_cmd)
+        << 1
+    }
+
+    if search_q.len > 0 {
+        $db := store.open_cache_db(db_path)
+        $eng := idx.search_engine_new(256)
+        eng.load_from_db_fast($&db)
+        $us := 0
+        hits := eng.search(&search_q, &dir_arg, &[]int{}, limit, $&us)
+        if json_out {
+            $out := "["
+            for hi in 0:hits.len {
+                if hi > 0 { out.push_str(",") }
+                out.push_str("{\"path\":\"" + json_esc(&hits[hi].path) + "\",\"name\":\"" + json_esc(&hits[hi].name) + "\",\"score\":" + str(hits[hi].score) + ",\"size\":" + str(hits[hi].size) + "}")
+            }
+            out.push_str("]")
+            println(out)
+        } else {
+            for hi in 0:hits.len {
+                println(str(hits[hi].score) + "\t" + hits[hi].path)
+            }
+            println("(" + str(hits.len) + " hits in " + str(us) + " us)")
+        }
+        db.close()
+        << 0
+    }
+
+    if do_compact {
+        $db := store.open_cache_db(db_path)
+        $eng := idx.search_engine_new(256)
+        eng.load_from_db(&db)
+        pack := eng.export_trigram_pack()
+        _ := db.compact_with_trigrams(&pack)
+        st := db.stats()
+        db.close()
+        println("[FOLIO] compacted " + st.db_path + " bytes=" + str(st.db_bytes) + " entries=" + str(st.total_entries) + " trigrams=" + str(eng.name_tri.count + eng.path_tri.count))
+        << 0
+    }
+
+    if do_stats {
+        db := store.open_cache_db(db_path)
+        st := db.stats()
+        println("backend=" + st.backend + " path=" + st.db_path + " bytes=" + str(st.db_bytes) + " entries=" + str(st.total_entries) + " dirs=" + str(st.total_dirs) + " tags=" + str(st.total_tags) + " links=" + str(st.total_tagged_links) + " wal_ops=" + str(st.wal_ops) + " trigrams=" + str(st.trigram_count))
+        << 0
+    }
+
+    start_dir := core.sel_s(dir_arg.len > 0, dir_arg + "", plat.platform_initial_cwd())
+    << run_hosted_gui(start_dir, db_path, theme_ov, loc_ov)
+}

@@ -1,0 +1,339 @@
+@folio/platform
+$hosted !wasi
+
+core #folio/core
+#os
+#os/exec
+#strings
+
+fn try_stat_ex(path string, ok $&bool) os.StatInfo {
+    st := os.lstat(path) >>> (err) {
+        _ := err
+        *ok = false
+        << os.StatInfo{size: 0, is_dir: false, mode: 0, mod_time_ns: 0, atime_ns: 0, ino: 0, uid: 0, gid: 0, nlink: 0}
+    }
+    *ok = true
+    << st
+}
+
+fn try_dir_entries(path string) []os.DirEntry {
+    << os.entries(path) >>> (err) {
+        _ := err
+        << []os.DirEntry{}
+    }
+}
+
+fn close_file_quiet(f $&os.File) {
+    _ := f.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+pub fn fs_exists(path &string) bool {
+    $ok := false
+    _ := try_stat_ex(*path + "", $&ok)
+    << ok
+}
+
+pub fn fs_is_dir(path &string) bool {
+    << os.is_dir(*path + "")
+}
+
+pub fn fs_stat_size(path &string) int {
+    $ok := false
+    st := try_stat_ex(*path + "", $&ok)
+    if !ok { << -1 }
+    << st.size
+}
+
+pub fn fs_stat_meta(path &string, ok $&bool) DirEntryMeta {
+    st := try_stat_ex(*path + "", ok)
+    nm := plat_basename(path)
+    par := plat_parent_dir(path)
+    is_sym := (st.mode & 0xF000) == 0xA000
+    << DirEntryMeta{
+        name: nm + "",
+        path: *path + "",
+        parent_dir: par,
+        ext: core.ext_from_name(&nm),
+        is_dir: st.is_dir,
+        is_symlink: is_sym,
+        size: core.sel_i(st.is_dir, 0, st.size),
+        mtime_ns: st.mod_time_ns,
+        mode: st.mode,
+        ino: st.ino
+    }
+}
+
+pub fn fs_list_dir_meta(path &string, include_hidden bool) []DirEntryMeta {
+    ents := try_dir_entries(*path + "")
+    norm_dir := plat_norm_path(path)
+    $out := []DirEntryMeta{}
+    out.reserve(ents.len)
+    for i in 0:ents.len {
+        nm := ents[i].name + ""
+        if nm.len == 0 || nm == "." || nm == ".." { -> }
+        if !include_hidden && (nm[0] & 255) == 46 { -> }
+        full := plat_join_path(&norm_dir, &nm)
+        $ok := false
+        st := try_stat_ex(full + "", $&ok)
+        if !ok { -> }
+        is_sym := (st.mode & 0xF000) == 0xA000
+        out.push(DirEntryMeta{
+            name: nm + "",
+            path: full,
+            parent_dir: norm_dir + "",
+            ext: core.ext_from_name(&nm),
+            is_dir: st.is_dir,
+            is_symlink: is_sym,
+            size: core.sel_i(st.is_dir, 0, st.size),
+            mtime_ns: st.mod_time_ns,
+            mode: st.mode,
+            ino: st.ino
+        })
+    }
+    << out
+}
+
+pub fn fs_list_dir(path &string) []DirEntryItem {
+    metas := fs_list_dir_meta(path, true)
+    $out := []DirEntryItem{}
+    for i in 0:metas.len {
+        out.push(DirEntryItem{name: metas[i].name + "", is_dir: metas[i].is_dir, size: metas[i].size})
+    }
+    << out
+}
+
+pub fn fs_read_head(path &string, max_bytes int) string {
+    if max_bytes <= 0 { << "" }
+    $f := os.open(*path + "") >>> (err) {
+        _ := err
+        << ""
+    }
+    data := f.read(max_bytes) >>> (err) {
+        _ := err
+        close_file_quiet($&f)
+        << ""
+    }
+    close_file_quiet($&f)
+    << data
+}
+
+pub fn fs_mkdir(path &string) bool {
+    _ := os.mkdir_all(*path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn fs_create_file(path &string, body &string) bool {
+    << atomic_write_file(*path + "", *body + "")
+}
+
+pub fn fs_remove(path &string) bool {
+    _ := os.remove(*path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn fs_remove_all(path &string) bool {
+    << os.remove_all(*path + "") == 0
+}
+
+pub fn fs_rename(src &string, dst &string) bool {
+    _ := os.rename(*src + "", *dst + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn fs_copy_file(src &string, dst &string) bool {
+    $rf := os.open(*src + "") >>> (err) {
+        _ := err
+        << false
+    }
+    $wf := os.create(*dst + "") >>> (err) {
+        _ := err
+        close_file_quiet($&rf)
+        << false
+    }
+    $ok := true
+    while true {
+        chunk := rf.read(65536) >>> (err) {
+            _ := err
+            ok = false
+            <-
+        }
+        if chunk.len == 0 { <- }
+        wn := wf.write(chunk) >>> (err) {
+            _ := err
+            ok = false
+            <-
+        }
+        if wn <= 0 {
+            ok = false
+            <-
+        }
+    }
+    close_file_quiet($&wf)
+    close_file_quiet($&rf)
+    << ok
+}
+
+fn fs_is_same_or_subpath(parent &string, child &string) bool {
+    np := plat_norm_path(parent)
+    nc := plat_norm_path(child)
+    if np.len == 0 || nc.len == 0 { << false }
+    if np == nc { << true }
+    if np == "/" { << core.starts_with(&nc, "/") }
+    << core.starts_with(&nc, np + "/") || core.starts_with(&nc, np + "\\")
+}
+
+pub fn fs_copy_recursive(src &string, dst &string) bool {
+    if src.len == 0 || dst.len == 0 { << false }
+    if !fs_is_dir(src) {
+        << fs_copy_file(src, dst)
+    }
+    if fs_is_same_or_subpath(src, dst) { << false }
+    if !fs_mkdir(dst) { << false }
+    ms := fs_list_dir_meta(src, true)
+    $all_ok := true
+    for i in 0:ms.len {
+        child_src := ms[i].path + ""
+        child_dst := plat_join_path(dst, &ms[i].name)
+        if ms[i].is_dir {
+            if !fs_copy_recursive(&child_src, &child_dst) { all_ok = false }
+        } else {
+            if !fs_copy_file(&child_src, &child_dst) { all_ok = false }
+        }
+    }
+    << all_ok
+}
+
+pub fn fs_move_safe(src &string, dst &string) bool {
+    if src.len == 0 || dst.len == 0 { << false }
+    ns := plat_norm_path(src)
+    nd := plat_norm_path(dst)
+    if ns == nd { << true }
+    if fs_is_dir(src) && fs_is_same_or_subpath(src, dst) { << false }
+    if fs_rename(src, dst) { << true }
+    if fs_copy_recursive(src, dst) {
+        << fs_remove_all(src)
+    }
+    << false
+}
+
+pub fn fs_read_bytes(path &string, max_bytes int) []u8 {
+    $out := []u8{}
+    raw := fs_read_head(path, max_bytes)
+    if raw.len == 0 { << out }
+    out.resize_zero(raw.len)
+    for i in 0:raw.len { out[i] = u8(raw[i] & 255) }
+    << out
+}
+
+fn spawn_detached(prog string, args &[]string, cwd &string) bool {
+    $c := exec.command_args(prog, args)
+    if cwd.len > 0 { c.set_dir(*cwd + "") }
+    _ := c.start() >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn fs_open_system(path &string) bool {
+    os_id := xu_target_os()
+    empty := ""
+    if os_id == PLAT_MACOS {
+        args := [*path + ""]
+        << spawn_detached("/usr/bin/open", &args, &empty)
+    }
+    if os_id == PLAT_LINUX {
+        args := [*path + ""]
+        << spawn_detached("xdg-open", &args, &empty)
+    }
+    if os_id == PLAT_WINDOWS {
+        args := ["/c", "start", "", *path + ""]
+        << spawn_detached("cmd.exe", &args, &empty)
+    }
+    << false
+}
+
+pub fn fs_open_in_terminal(dir &string) bool {
+    os_id := xu_target_os()
+    empty := ""
+    if os_id == PLAT_MACOS {
+        args := ["-a", "Terminal", *dir + ""]
+        << spawn_detached("/usr/bin/open", &args, &empty)
+    }
+    if os_id == PLAT_LINUX {
+        args := ["--working-directory=" + *dir]
+        << spawn_detached("x-terminal-emulator", &args, dir)
+    }
+    if os_id == PLAT_WINDOWS {
+        args := ["/k", "cd", "/d", *dir + ""]
+        << spawn_detached("cmd.exe", &args, dir)
+    }
+    << false
+}
+
+pub fn fs_list_volumes() []VolumeInfo {
+    $out := []VolumeInfo{}
+    os_id := xu_target_os()
+    if os_id == PLAT_WINDOWS {
+        out.push(VolumeInfo{
+            name: "System (C:)", path: "C:\\", fs_kind: "NTFS",
+            total_bytes: 0, free_bytes: 0, used_inodes: 0, max_inodes: 0,
+            writable: true, active: true, color_rgb: core.XU_SKY
+        })
+        << out
+    }
+    out.push(VolumeInfo{
+        name: core.sel_s(os_id == PLAT_MACOS, "Macintosh HD", "Root (/)"),
+        path: "/",
+        fs_kind: core.sel_s(os_id == PLAT_MACOS, "APFS", "POSIX"),
+        total_bytes: 0, free_bytes: 0, used_inodes: 0, max_inodes: 0,
+        writable: true, active: true, color_rgb: core.XU_BRAND_GLOW
+    })
+    if os_id == PLAT_MACOS && fs_is_dir(&"/Volumes") {
+        ms := fs_list_dir_meta(&"/Volumes", false)
+        for i in 0:ms.len {
+            if ms[i].is_dir {
+                out.push(VolumeInfo{
+                    name: ms[i].name + "",
+                    path: ms[i].path + "",
+                    fs_kind: "Volume",
+                    total_bytes: 0, free_bytes: 0, used_inodes: 0, max_inodes: 0,
+                    writable: true, active: true, color_rgb: core.XU_SUCCESS
+                })
+            }
+        }
+    }
+    << out
+}
+
+pub fn fs_list_xuos_telemetry(out_vols $&[]VolumeInfo, out_entries $&[]DirEntryMeta) {
+    _ := out_vols
+    _ := out_entries
+}
+
+pub fn try_write_tmp_denied() bool {
+    << false
+}
+
+pub fn platform_load_bg_image(path &string) BgImage {
+    _ := path
+    << bg_image_empty()
+}
+
+pub fn platform_pick_folder(start_dir &string, prompt &string) string {
+    _ := start_dir
+    _ := prompt
+    << ""
+}

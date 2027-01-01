@@ -1,0 +1,642 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+#strings
+#time
+
+pub fn (a $&FolioApp) tick() bool {
+    $dirty := a.poll_background_events()
+    if a.tick_media_playback() { dirty = true }
+    if a.toast_msg.len > 0 {
+        now_ms := int(time.now() / 1000000)
+        if now_ms >= a.toast_until_ms {
+            a.toast_msg = ""
+            dirty = true
+        }
+    }
+    << dirty
+}
+
+pub fn (a $&FolioApp) handle_pointer_move(mx int, my int, buttons int) bool {
+    prev_hx := a.hover_x
+    prev_hy := a.hover_y
+    a.hover_x = mx
+    a.hover_y = my
+    if a.ext_drop_hover {
+        a.update_drag_target(mx, my)
+        a.needs_full_redraw = true
+        << true
+    }
+    if (buttons & 1) != 0 && a.drag_tab_idx >= 0 && my < core.TITLEBAR_H + 16 {
+        // Horizontal tab reordering
+        lay := compute_layout(a)
+        abt_x := a.width - 38
+        insp_x := abt_x - 34 * 2
+        $cx := lay.ctrl_strip_w + 8 + core.sel_i(a.loc == "zh-CN", 30, 44) + 16
+        avail := core.max_i(0, insp_x - 12 - cx - 30)
+        $tw := 148
+        if a.tabs.len > 0 { tw = core.clamp_i(avail / a.tabs.len, 76, 148) }
+        ti_dst := core.clamp_i((mx - cx) / core.max_i(1, tw + 4), 0, a.tabs.len - 1)
+        if ti_dst != a.drag_tab_idx {
+            a.swap_tabs(a.drag_tab_idx, ti_dst)
+            a.drag_tab_idx = ti_dst
+            a.active_tab = ti_dst
+            a.needs_full_redraw = true
+            << true
+        }
+    }
+    if (buttons & 1) != 0 && a.drag_paths.len > 0 {
+        ddx := mx - a.drag_x0
+        ddy := my - a.drag_y0
+        if !a.drag_active && ddx * ddx + ddy * ddy >= 36 {
+            a.drag_active = true
+            a.drag_collapse_on_up = false
+        }
+        if a.drag_active {
+            a.drag_copy_mode = (a.drag_mods & core.MOD_ALT) != 0
+            a.update_drag_target(mx, my)
+            a.needs_full_redraw = true
+            << true
+        }
+    } else if a.drag_active && (buttons & 1) == 0 {
+        a.drag_active = false
+        a.drag_src = ""
+        a.drag_paths = []string{}
+        a.clear_drag_target()
+        a.needs_full_redraw = true
+        << true
+    }
+    in_hdr := my <= core.TITLEBAR_H + core.TOOLBAR_H || prev_hy <= core.TITLEBAR_H + core.TOOLBAR_H
+    if in_hdr && (prev_hx != mx || prev_hy != my) {
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.drag_active || a.modal != MODAL_NONE || a.ctx_open {
+        a.needs_full_redraw = true
+        << true
+    }
+    << false
+}
+
+pub fn (a $&FolioApp) handle_pointer_up(mx int, my int) bool {
+    a.hover_x = mx
+    a.hover_y = my
+    a.drag_tab_idx = -1
+    if a.drag_active {
+        << a.finish_drag_drop(mx, my, a.drag_mods)
+    }
+    if a.drag_collapse_on_up && a.drag_src.len > 0 {
+        ds := a.drag_src + ""
+        t := a.cur_tab_mut()
+        t.selected_paths = [ds]
+        a.drag_collapse_on_up = false
+        a.needs_full_redraw = true
+    }
+    a.drag_src = ""
+    a.drag_paths = []string{}
+    a.clear_drag_target()
+    << false
+}
+
+pub fn (a $&FolioApp) handle_wheel(delta_y int) bool {
+    if a.modal == MODAL_LOCATOR {
+        max_sc := core.max_i(0, a.locator_hits.len - 8)
+        a.locator_scroll = core.clamp_i(a.locator_scroll - delta_y, 0, max_sc)
+        a.needs_full_redraw = true
+        << true
+    }
+    if a.modal == MODAL_QUICKLOOK {
+        a.ql_scroll = core.max_i(0, a.ql_scroll - delta_y * 3)
+        a.needs_full_redraw = true
+        << true
+    }
+    lay := compute_layout(a)
+    if a.cur_tab().view_mode == core.VIEW_GRID {
+        cols := core.max_i(1, (lay.main_pane.w - 24) / (124 + 12))
+        max_sc := core.max_i(0, a.rows.len - cols)
+        t := a.cur_tab_mut()
+        t.scroll = core.clamp_i(t.scroll - delta_y * cols, 0, max_sc)
+        a.needs_full_redraw = true
+        << true
+    }
+    max_sc := core.max_i(0, a.rows.len - lay.list_vis_rows)
+    t := a.cur_tab_mut()
+    t.scroll = core.clamp_i(t.scroll - delta_y * 2, 0, max_sc)
+    a.needs_full_redraw = true
+    << true
+}
+
+pub fn (a $&FolioApp) handle_right_click(mx int, my int) bool {
+    lay := compute_layout(a)
+    ri := hit_test_row_or_card(a, &lay, mx, my)
+    if ri >= 0 && ri < a.rows.len {
+        rp := a.rows[ri].path + ""
+        already := a.is_path_selected(&rp)
+        t := a.cur_tab_mut()
+        t.sel_idx = ri
+        if !already {
+            t.selected_paths = [rp + ""]
+        }
+        a.refresh_glance()
+        a.open_context_menu(mx, my, rp)
+        << true
+    }
+    << false
+}
+
+pub fn (a $&FolioApp) handle_pointer_down(mx int, my int, mods int) bool {
+    a.hover_x = mx
+    a.hover_y = my
+
+    // 1. Context menu hit
+    if a.ctx_open {
+        mw := 204
+        ih := 26
+        mh := a.ctx_items.len * ih + 12
+        cmx := core.clamp_i(a.ctx_x, 8, a.width - mw - 8)
+        cmy := core.clamp_i(a.ctx_y, 8, a.height - mh - 8)
+        if core.rect_contains(cmx, cmy, mw, mh, mx, my) {
+            idx := (my - cmy - 6) / ih
+            if idx >= 0 && idx < a.ctx_items.len {
+                cid := a.ctx_items[idx].id + ""
+                a.exec_ctx_item(&cid)
+                << true
+            }
+        }
+        a.ctx_open = false
+        a.needs_full_redraw = true
+        << true
+    }
+
+    // 2. Modal hits
+    if a.modal == MODAL_LOCATOR {
+        r := locator_modal_rect(a)
+        if !core.rect_contains(r.x, r.y, r.w, r.h, mx, my) {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        ly0 := r.y + 14 + 48 + 28
+        row_h := 40
+        if my >= ly0 && my < r.y + r.h - 28 {
+            ri := a.locator_scroll + (my - ly0) / row_h
+            if ri >= 0 && ri < a.locator_hits.len {
+                hit_p := a.locator_hits[ri].path + ""
+                a.modal = MODAL_NONE
+                if (mods & (core.MOD_CMD | core.MOD_CTRL)) != 0 {
+                    a.open_item(&hit_p, a.locator_hits[ri].is_dir)
+                } else {
+                    a.reveal_and_locate(&hit_p)
+                }
+                << true
+            }
+        }
+        << true
+    }
+
+    if a.modal == MODAL_ABOUT || a.modal == MODAL_SPONSOR {
+        << handle_about_or_sponsor_click(a, mx, my)
+    }
+    if a.modal == MODAL_QUICKLOOK {
+        << handle_quicklook_click(a, mx, my)
+    }
+    if a.modal != MODAL_NONE {
+        r := dialog_modal_rect(a)
+        by := r.y + r.h - 46
+        if !core.rect_contains(r.x, r.y, r.w, r.h, mx, my) {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(r.x + r.w - 178, by, 76, 30, mx, my) {
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(r.x + r.w - 94, by, 76, 30, mx, my) {
+            _ := a.commit_modal_action()
+            << true
+        }
+        if a.modal == MODAL_EDIT_TAG && core.rect_contains(r.x + 18, by, 72, 30, mx, my) {
+            _ := a.delete_existing_tag(a.modal_tag_id)
+            a.modal = MODAL_NONE
+            a.needs_full_redraw = true
+            << true
+        }
+        if a.modal == MODAL_NEW_TAG || a.modal == MODAL_EDIT_TAG {
+            cy := r.y + 98
+            for ci in 0:8 {
+                if core.rect_contains(r.x + 22 + ci * 38, cy, 26, 26, mx, my) {
+                    a.modal_color_idx = ci
+                    a.needs_full_redraw = true
+                    << true
+                }
+            }
+        }
+        << true
+    }
+
+    lay := compute_layout(a)
+
+    // 3. Titlebar
+    if my < lay.titlebar.h {
+        wc := plat.win_ctrl_hit(&a.win_pol, mx, my, core.TITLEBAR_H)
+        if wc == plat.WIN_BTN_CLOSE {
+            a.request_exit = true
+            << true
+        }
+        if wc == plat.WIN_BTN_MIN {
+            a.request_minimize = true
+            << true
+        }
+        if wc == plat.WIN_BTN_MAX {
+            a.request_toggle_max = true
+            << true
+        }
+        if wc == plat.WIN_BTN_PIN {
+            a.window_pinned = !a.window_pinned
+            a.request_toggle_pin = true
+            a.sync_win_ctrl_screen()
+            << true
+        }
+
+        // Minimalist right actions: Inspector, Theme, and About ALWAYS at the very top-right corner!
+        abt_x := a.width - 38
+        thm_x := abt_x - 34
+        insp_x := thm_x - 34
+        if core.rect_contains(abt_x, 7, 28, 26, mx, my) {
+            if a.modal == MODAL_ABOUT || a.modal == MODAL_SPONSOR { a.modal = MODAL_NONE }
+            else { a.modal = MODAL_ABOUT }
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(thm_x, 7, 28, 26, mx, my) {
+            a.toggle_dark_light()
+            << true
+        }
+        if core.rect_contains(insp_x, 7, 28, 26, mx, my) {
+            a.cfg.show_inspector = !a.cfg.show_inspector
+            a.needs_full_redraw = true
+            << true
+        }
+
+        // Tabs hit (aligned pixel-perfect with render_titlebar)
+        $cx := lay.ctrl_strip_w + 8 + core.sel_i(a.loc == "zh-CN", 30, 44) + 16
+        avail := core.max_i(0, insp_x - 12 - cx - 30)
+        $tw := 148
+        if a.tabs.len > 0 { tw = core.clamp_i(avail / a.tabs.len, 76, 148) }
+        for ti in 0:a.tabs.len {
+            tx := cx + ti * (tw + 4)
+            if core.rect_contains(tx, 6, tw, 28, mx, my) {
+                if a.tabs.len > 1 && mx >= tx + tw - 22 { a.close_tab(ti) }
+                else {
+                    a.active_tab = ti
+                    a.drag_tab_idx = ti
+                    a.reload_view()
+                }
+                << true
+            }
+        }
+        plus_x := cx + a.tabs.len * (tw + 4)
+        if core.rect_contains(plus_x, 8, 24, 24, mx, my) {
+            cur_cwd := a.cur_tab().cwd + ""
+            a.add_tab(cur_cwd)
+            << true
+        }
+        a.request_window_drag = true
+        << true
+    }
+
+    // 4. Minimalist Toolbar
+    if my >= lay.toolbar.y && my < lay.toolbar.y + lay.toolbar.h {
+        a.search_focused = false
+        ty := lay.toolbar.y
+        if core.rect_contains(12, ty + 7, 26, 26, mx, my) {
+            a.nav_back()
+            << true
+        }
+        if core.rect_contains(42, ty + 7, 26, 26, mx, my) {
+            a.nav_forward()
+            << true
+        }
+        if core.rect_contains(72, ty + 7, 26, 26, mx, my) {
+            a.nav_up()
+            << true
+        }
+        if core.rect_contains(lay.path_bar.x, lay.path_bar.y, lay.path_bar.w, lay.path_bar.h, mx, my) {
+            $hit_seg_path := ""
+            if !a.cur_tab().path_editing && a.cur_tab().mode == TAB_MODE_DIR {
+                for bi in 0:a.bc_segs.len {
+                    if mx >= a.bc_segs[bi].x && mx < a.bc_segs[bi].x + a.bc_segs[bi].w {
+                        hit_seg_path = a.bc_segs[bi].path + ""
+                        <-
+                    }
+                }
+            }
+            if hit_seg_path.len > 0 {
+                a.navigate_to_dir(hit_seg_path, true)
+                << true
+            }
+            t := a.cur_tab_mut()
+            t.path_editing = true
+            t.path_input = t.cwd + ""
+            a.needs_full_redraw = true
+            << true
+        }
+        if core.rect_contains(lay.search_box.x, lay.search_box.y, lay.search_box.w, lay.search_box.h, mx, my) {
+            if a.cur_tab().search_q.len > 0 && mx >= lay.search_box.x + lay.search_box.w - 24 {
+                t := a.cur_tab_mut()
+                t.search_q = ""
+                a.reload_view()
+            } else {
+                a.search_focused = true
+            }
+            a.needs_full_redraw = true
+            << true
+        }
+        if lay.scope_btn.w > 0 && core.rect_contains(lay.scope_btn.x, lay.scope_btn.y, lay.scope_btn.w, lay.scope_btn.h, mx, my) {
+            t := a.cur_tab_mut()
+            t.search_global = !t.search_global
+            a.reload_view()
+            << true
+        }
+        $rx := a.width - 126
+        if core.rect_contains(rx, ty + 7, 26, 26, mx, my) {
+            t := a.cur_tab_mut()
+            t.view_mode = core.VIEW_LIST
+            a.needs_full_redraw = true
+            << true
+        }
+        rx += 29
+        if core.rect_contains(rx, ty + 7, 26, 26, mx, my) {
+            t := a.cur_tab_mut()
+            t.view_mode = core.VIEW_GRID
+            a.needs_full_redraw = true
+            << true
+        }
+        rx += 32
+        if core.rect_contains(rx, ty + 7, 26, 26, mx, my) {
+            a.modal = MODAL_NEW_DIR
+            a.modal_input = "new_folder"
+            a.needs_full_redraw = true
+            << true
+        }
+        rx += 29
+        if core.rect_contains(rx, ty + 7, 26, 26, mx, my) {
+            a.open_new_tag_modal()
+            << true
+        }
+        << true
+    }
+
+    a.search_focused = false
+    t_pe := a.cur_tab_mut()
+    t_pe.path_editing = false
+
+    // 5. Sidebar hits
+    if lay.sidebar.w > 0 && mx < lay.sidebar.w && my >= lay.sidebar.y && my < lay.sidebar.y + lay.sidebar.h {
+        $cy := lay.sidebar.y + 32
+        is_xuos := plat.platform_is_xuos()
+        for fi in 0:a.favorites.len {
+            if my >= cy && my < cy + 27 {
+                if is_xuos {
+                    fav_p := a.favorites[fi].path + ""
+                    t := a.cur_tab_mut()
+                    t.mode = TAB_MODE_DIR
+                    t.xuos_sect = fi
+                    t.cwd = fav_p
+                    t.active_tag_ids = []int{}
+                    a.reload_view()
+                } else {
+                    a.navigate_to_dir(a.favorites[fi].path + "", true)
+                }
+                << true
+            }
+            cy += 27
+        }
+        if !is_xuos {
+            if my >= cy && my < cy + 28 {
+                t := a.cur_tab_mut()
+                t.mode = TAB_MODE_RECENT
+                t.active_tag_ids = []int{}
+                t.search_q = ""
+                a.reload_view()
+                << true
+            }
+            cy += 28
+        }
+        cy += 16
+        // '+' create tag button
+        if core.rect_contains(lay.sidebar.w - 34, cy - 2, 26, 24, mx, my) {
+            a.open_new_tag_modal()
+            << true
+        }
+        cy += 24
+        max_tags_h := core.max_i(80, lay.sidebar.y + lay.sidebar.h - core.sel_i(is_xuos, 220, 150) - cy)
+        for ti in 0:a.engine.tags.len {
+            if ti * 25 + 25 > max_tags_h { <- }
+            if my >= cy && my < cy + 25 {
+                tid := a.engine.tags[ti].id
+                if mx >= lay.sidebar.w - 36 { a.open_edit_tag_modal(tid) }
+                else { a.toggle_sidebar_tag_filter(tid, (mods & core.MOD_SHIFT) != 0) }
+                << true
+            }
+            cy += 25
+        }
+        // Bottom volume / quiet index footer
+        $vy := lay.sidebar.y + lay.sidebar.h - core.sel_i(is_xuos, 186, 116)
+        vsects := [7, 5, 6]
+        for vi in 0:core.min_i(3, a.volumes.len) {
+            if my >= vy && my < vy + 26 {
+                if is_xuos {
+                    t := a.cur_tab_mut()
+                    t.mode = TAB_MODE_DIR
+                    t.xuos_sect = vsects[vi]
+                    a.reload_view()
+                } else {
+                    a.navigate_to_dir(a.volumes[vi].path + "", true)
+                }
+                << true
+            }
+            vy += 26
+        }
+        if !is_xuos {
+            fy := lay.sidebar.y + lay.sidebar.h - 34
+            if core.rect_contains(lay.sidebar.w - 58, fy + 2, 22, 22, mx, my) {
+                a.modal = MODAL_ADD_ROOT
+                a.modal_input = a.cur_tab().cwd + ""
+                a.needs_full_redraw = true
+                << true
+            }
+            if core.rect_contains(lay.sidebar.w - 32, fy + 2, 22, 22, mx, my) {
+                $roots := []string{}
+                for ri in 0:a.cfg.indexed_roots.len { roots.push(a.cfg.indexed_roots[ri] + "") }
+                if roots.len == 0 { roots = [a.cur_tab().cwd + ""] }
+                a.indexer.start_background_scan(&a.db.db_path, &roots, &a.cfg.ignore_dirs)
+                t_msg := tr(a, "folio.indexing")
+                a.set_toast(t_msg, int(time.now() / 1000000))
+                << true
+            }
+        }
+        << true
+    }
+
+    // 6. Chips Clear button
+    if lay.chips_bar.h > 0 && core.rect_contains(lay.chips_bar.x + lay.chips_bar.w - 58, lay.chips_bar.y + 4, 48, 24, mx, my) {
+        t := a.cur_tab_mut()
+        t.search_q = ""
+        t.active_tag_ids = []int{}
+        if t.mode == TAB_MODE_TAG { t.mode = TAB_MODE_DIR }
+        a.reload_view()
+        << true
+    }
+
+    // 7. Minimalist Inspector buttons, preview & tag chip
+    if lay.inspector.w > 0 && mx >= lay.inspector.x && my >= lay.inspector.y && my < lay.inspector.y + lay.inspector.h {
+        ix := lay.inspector.x
+        iy := lay.inspector.y
+        gp := a.glance.path + ""
+        g_is_dir := a.glance.is_dir
+        g_name := a.glance.name + ""
+        if gp.len == 0 { << true }
+        is_xuos := plat.platform_is_xuos()
+        can_write := core.sel_i(is_xuos, core.sel_i(is_xuos_writable_path(&gp), 1, 0), 1) == 1
+        if my >= iy + 54 && my <= iy + 82 {
+            if mx >= ix + 14 && mx < ix + 70 {
+                a.open_item(&gp, g_is_dir)
+                << true
+            }
+            if mx >= ix + 76 && mx < ix + 128 {
+                a.open_quicklook()
+                << true
+            }
+            if can_write && mx >= ix + lay.inspector.w - 68 && mx < ix + lay.inspector.w - 40 {
+                a.modal = MODAL_RENAME
+                a.modal_target = gp + ""
+                a.modal_input = g_name + ""
+                a.needs_full_redraw = true
+                << true
+            }
+            if can_write && mx >= ix + lay.inspector.w - 38 {
+                a.modal = MODAL_CONFIRM_DEL
+                a.modal_target = gp + ""
+                a.needs_full_redraw = true
+                << true
+            }
+            << true
+        }
+        box_h := core.clamp_i(lay.inspector.h - 170, 120, 360)
+        pv_y0 := iy + 92
+        pv_y1 := pv_y0 + box_h
+        if my >= pv_y0 && my <= pv_y1 {
+            if a.preview.kind == PREV_AUDIO {
+                wf_h := core.clamp_i(box_h - 90, 48, 120)
+                if my >= pv_y0 + wf_h + 44 && my <= pv_y0 + wf_h + 76 && mx >= ix + 20 && mx <= ix + 104 {
+                    a.quicklook_toggle_play()
+                    << true
+                }
+            }
+            a.open_quicklook()
+            << true
+        }
+        // '+ Tag' chip below preview
+        if my >= pv_y1 + 10 && my <= pv_y1 + 38 {
+            a.modal_target = gp + ""
+            a.open_new_tag_modal()
+            << true
+        }
+        // XUOS cross-volume move buttons
+        if is_xuos && is_xuos_writable_path(&gp) {
+            my_mv := pv_y1 + 42
+            if my >= my_mv && my <= my_mv + 26 {
+                bw := (lay.inspector.w - 40) / 3
+                if mx >= ix + 14 && mx < ix + 14 + bw { _ := a.trigger_xuos_cross_vol_move(&gp, 1) }
+                else if mx >= ix + 20 + bw && mx < ix + 20 + bw * 2 { _ := a.trigger_xuos_cross_vol_move(&gp, 2) }
+                else { _ := a.trigger_xuos_cross_vol_move(&gp, 3) }
+                << true
+            }
+        }
+        << true
+    }
+
+    // 8. List / Header / Grid hits
+    if a.cur_tab().view_mode == core.VIEW_LIST && core.rect_contains(lay.main_pane.x, lay.list_hdr_y, lay.main_pane.w, 30, mx, my) {
+        t := a.cur_tab_mut()
+        $col := SORT_NAME
+        if mx >= lay.main_pane.x + lay.main_pane.w - 72 { col = SORT_MTIME }
+        else if mx >= lay.main_pane.x + lay.main_pane.w - 135 { col = SORT_SIZE }
+        else if mx >= lay.main_pane.x + lay.main_pane.w - 210 { col = SORT_KIND }
+        if t.sort_col == col { t.sort_asc = !t.sort_asc }
+        else {
+            t.sort_col = col
+            t.sort_asc = col == SORT_NAME
+        }
+        a.reload_view()
+        << true
+    }
+
+    ri := hit_test_row_or_card(a, &lay, mx, my)
+    if ri >= 0 && ri < a.rows.len {
+        now_ms := int(time.now() / 1000000)
+        is_dbl := ri == a.last_click_idx && (now_ms - a.last_click_ms) < 420
+        a.last_click_idx = ri
+        a.last_click_ms = now_ms
+        rp := a.rows[ri].path + ""
+        was_sel := a.is_path_selected(&rp)
+        nrows := a.rows.len
+        anchor := a.sel_anchor
+        prev_sel_len := a.cur_tab().selected_paths.len
+        a.drag_collapse_on_up = false
+        if (mods & core.MOD_SHIFT) != 0 && nrows > 0 {
+            lo := core.clamp_i(core.min_i(anchor, ri), 0, nrows - 1)
+            hi := core.clamp_i(core.max_i(anchor, ri), 0, nrows - 1)
+            $rng := []string{}
+            for k in lo:(hi + 1) { rng.push(a.rows[k].path + "") }
+            t := a.cur_tab_mut()
+            t.selected_paths = rng
+            t.sel_idx = ri
+        } else if (mods & (core.MOD_CMD | core.MOD_CTRL)) != 0 {
+            $next_sel := []string{}
+            $found := false
+            prev_sp := clone_str_vec(&a.cur_tab().selected_paths)
+            for si in 0:prev_sp.len {
+                if prev_sp[si] == rp { found = true }
+                else { next_sel.push(prev_sp[si] + "") }
+            }
+            if !found { next_sel.push(rp + "") }
+            t := a.cur_tab_mut()
+            t.selected_paths = next_sel
+            t.sel_idx = ri
+            a.sel_anchor = ri
+        } else if was_sel && prev_sel_len > 1 {
+            // Keep multi-selection intact for drag; collapse on mouse-up if no drag happens.
+            t := a.cur_tab_mut()
+            t.sel_idx = ri
+            a.drag_collapse_on_up = true
+        } else {
+            t := a.cur_tab_mut()
+            t.selected_paths = [rp + ""]
+            t.sel_idx = ri
+            a.sel_anchor = ri
+        }
+        // Enable Drag initiation across ALL hosted desktop platforms AND XUOS!
+        a.drag_src = rp + ""
+        a.drag_paths = a.active_selection_paths()
+        a.drag_x0 = mx
+        a.drag_y0 = my
+        a.drag_mods = mods
+        a.drag_copy_mode = (mods & core.MOD_ALT) != 0
+        a.drag_active = false
+        a.refresh_glance()
+        if is_dbl {
+            open_p := a.rows[ri].path + ""
+            open_d := a.rows[ri].is_dir
+            a.drag_paths = []string{}
+            a.open_item(&open_p, open_d)
+        }
+        a.needs_full_redraw = true
+        << true
+    }
+    << false
+}

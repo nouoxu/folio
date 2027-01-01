@@ -1,0 +1,588 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+#archive/tar
+#archive/zip
+#compress/gzip
+#image
+#image/codec
+#media/container
+#media/video
+#media/wav
+#strings
+
+pub const PREV_NONE = 0
+pub const PREV_DIR = 1
+pub const PREV_TEXT = 2
+pub const PREV_IMAGE = 3
+pub const PREV_AUDIO = 4
+pub const PREV_VIDEO = 5
+pub const PREV_ARCHIVE = 6
+pub const PREV_PDF = 7
+pub const PREV_HEX = 8
+
+const MAX_IMG_BYTES = 16777216
+const MAX_AUDIO_BYTES = 25165824
+const MAX_VIDEO_BYTES = 33554432
+const MAX_ARCHIVE_BYTES = 16777216
+const MAX_PREVIEW_W = 720
+const MAX_PREVIEW_H = 480
+const MAX_VIDEO_CACHED_FRAMES = 90
+
+pub struct PreviewImage {
+    pub width int
+    pub height int
+    pub orig_w int
+    pub orig_h int
+    pub format string
+    pub rgba []u8
+}
+
+pub struct ArchiveEntryItem {
+    pub name string
+    pub size int
+    pub is_dir bool
+}
+
+pub struct PreviewData {
+    pub path string
+    pub kind int
+    pub format string
+    pub summary string
+    pub img PreviewImage
+    pub lines []string
+    pub is_svg bool
+
+    // Audio metadata & waveform
+    pub codec_name string
+    pub acodec_name string
+    pub sample_rate int
+    pub channels int
+    pub duration_ms int
+    pub bitrate_kbps int
+    pub waveform []int
+    pub has_pcm bool
+    pub pcm_48k []i16
+
+    // Video metadata & cached frames
+    pub vid_w int
+    pub vid_h int
+    pub fps_num int
+    pub fps_den int
+    pub frame_count int
+    pub frames []PreviewImage
+    pub frame_pts []int
+    pub cur_frame int
+
+    // Archive metadata
+    pub archive_count int
+    pub archive_total_bytes int
+    pub archive_entries []ArchiveEntryItem
+
+    // PDF metadata
+    pub pdf_version string
+    pub pdf_pages int
+    pub pdf_title string
+    pub pdf_author string
+}
+
+pub fn empty_preview_image() PreviewImage {
+    << PreviewImage{width: 0, height: 0, orig_w: 0, orig_h: 0, format: "", rgba: []u8{}}
+}
+
+pub fn empty_preview_data() PreviewData {
+    << PreviewData{
+        path: "", kind: PREV_NONE, format: "", summary: "",
+        img: empty_preview_image(), lines: []string{}, is_svg: false,
+        codec_name: "", acodec_name: "", sample_rate: 0, channels: 0,
+        duration_ms: 0, bitrate_kbps: 0, waveform: []int{},
+        has_pcm: false, pcm_48k: []i16{},
+        vid_w: 0, vid_h: 0, fps_num: 0, fps_den: 1, frame_count: 0,
+        frames: []PreviewImage{}, frame_pts: []int{}, cur_frame: 0,
+        archive_count: 0, archive_total_bytes: 0, archive_entries: []ArchiveEntryItem{},
+        pdf_version: "", pdf_pages: 0, pdf_title: "", pdf_author: ""
+    }
+}
+
+pub fn format_duration_ms(ms int) string {
+    if ms <= 0 { << "00:00" }
+    total_s := ms / 1000
+    hrs := total_s / 3600
+    mins := (total_s % 3600) / 60
+    secs := total_s % 60
+    ms_s := core.sel_s(mins < 10, "0" + str(mins), str(mins))
+    ss_s := core.sel_s(secs < 10, "0" + str(secs), str(secs))
+    if hrs > 0 { << str(hrs) + ":" + ms_s + ":" + ss_s }
+    << ms_s + ":" + ss_s
+}
+
+fn image_rgba_to_preview(img &image.RGBA, fmt_s string) PreviewImage {
+    ow := img.rect.max.x - img.rect.min.x
+    oh := img.rect.max.y - img.rect.min.y
+    if ow <= 0 || oh <= 0 || img.pix.len < ow * oh * 4 { << empty_preview_image() }
+    $tw := ow
+    $th := oh
+    if tw > MAX_PREVIEW_W {
+        th = core.max_i(1, (oh * MAX_PREVIEW_W) / tw)
+        tw = MAX_PREVIEW_W
+    }
+    if th > MAX_PREVIEW_H {
+        tw = core.max_i(1, (tw * MAX_PREVIEW_H) / th)
+        th = MAX_PREVIEW_H
+    }
+    $out := []u8{}
+    out.resize_zero(tw * th * 4)
+    $stride := img.stride
+    if stride <= 0 { stride = ow * 4 }
+    $dy := 0
+    while dy < th {
+        sy := (dy * oh) / th
+        $dx := 0
+        while dx < tw {
+            sx := (dx * ow) / tw
+            si := sy * stride + sx * 4
+            di := (dy * tw + dx) * 4
+            if si + 3 < img.pix.len {
+                out[di] = u8(core.clamp_i(img.pix[si], 0, 255))
+                out[di + 1] = u8(core.clamp_i(img.pix[si + 1], 0, 255))
+                out[di + 2] = u8(core.clamp_i(img.pix[si + 2], 0, 255))
+                out[di + 3] = u8(core.clamp_i(img.pix[si + 3], 0, 255))
+            }
+            dx += 1
+        }
+        dy += 1
+    }
+    << PreviewImage{width: tw, height: th, orig_w: ow, orig_h: oh, format: fmt_s, rgba: out}
+}
+
+fn ascii_upper(s &string) string {
+    $out := ""
+    for i in 0:s.len {
+        c := (*s)[i] & 255
+        if c >= 97 && c <= 122 { out.push_byte(c - 32) }
+        else { out.push_byte(c) }
+    }
+    << out
+}
+
+pub fn decode_image_preview_bytes(raw &string) PreviewImage {
+    if raw.len < 8 { << empty_preview_image() }
+    fmt_s := codec.detect_format(raw)
+    if fmt_s.len == 0 { << empty_preview_image() }
+    cfg := codec.decode_config(raw) >>> (err) {
+        _ := err
+        << empty_preview_image()
+    }
+    if cfg.config.width <= 0 || cfg.config.height <= 0 || cfg.config.width * cfg.config.height > 16777216 {
+        << empty_preview_image()
+    }
+    dec := codec.decode_rgba(raw) >>> (err) {
+        _ := err
+        << empty_preview_image()
+    }
+    << image_rgba_to_preview(&dec, fmt_s)
+}
+
+fn parse_xml_attr(src &string, key &string) string {
+    pat := *key + "=\""
+    pos := core.index_of(src, pat + "", 0)
+    if pos < 0 { << "" }
+    s0 := pos + pat.len
+    q1 := core.index_of_byte(src, 34, s0)
+    if q1 <= s0 { << "" }
+    << (*src)[s0:q1]
+}
+
+fn compute_waveform_64(samples &[]i16) []int {
+    bars := 64
+    $out := []int{}
+    if samples.len == 0 { << out }
+    step := core.max_i(1, samples.len / bars)
+    $max_peak := 1
+    $peaks := []int{}
+    for bi in 0:bars {
+        s0 := bi * step
+        if s0 >= samples.len {
+            peaks.push(0)
+            ->
+        }
+        s1 := core.min_i(samples.len, s0 + step)
+        $peak := 0
+        stride := core.max_i(1, (s1 - s0) / 128)
+        $si := s0
+        while si < s1 {
+            $v := int(samples[si])
+            if v < 0 { v = -v }
+            if v > peak { peak = v }
+            si += stride
+        }
+        if peak > max_peak { max_peak = peak }
+        peaks.push(peak)
+    }
+    for i in 0:peaks.len {
+        v := core.clamp_i((peaks[i] * 100) / max_peak, 6, 100)
+        out.push(v)
+    }
+    << out
+}
+
+pub fn decode_audio_preview_bytes(data &[]u8, ext &string, file_size int) PreviewData {
+    $pv := empty_preview_data()
+    pv.kind = PREV_AUDIO
+    pv.format = ascii_upper(ext)
+    if data.len < 8 { << pv }
+
+    $is_wav := (int(data[0]) & 255) == 82 && (int(data[1]) & 255) == 73 && (int(data[2]) & 255) == 70 && (int(data[3]) & 255) == 70
+    if is_wav {
+        clip := wav.decode(data) >>> (err) {
+            _ := err
+            << pv
+        }
+        pv.format = "WAV"
+        pv.codec_name = "PCM" + str(clip.bits_per_sample)
+        pv.sample_rate = clip.sample_rate
+        pv.channels = clip.channels
+        pv.duration_ms = clip.duration_ms
+        if clip.duration_ms > 0 {
+            pv.bitrate_kbps = (file_size * 8) / clip.duration_ms
+        }
+        pv.waveform = compute_waveform_64(&clip.samples)
+        if clip.samples.len > 0 {
+            pv.pcm_48k = wav.resample_to_stereo_48k(&clip)
+            pv.has_pcm = pv.pcm_48k.len > 0
+        }
+        pv.summary = pv.codec_name + " · " + str(pv.sample_rate) + "Hz · " + str(pv.channels) + "ch"
+        << pv
+    }
+
+    cf := container.demux(data)
+    if cf.format.len > 0 { pv.format = ascii_upper(&cf.format) }
+    pv.duration_ms = cf.duration_ms
+    ai := container.find_audio_track(&cf)
+    if ai >= 0 {
+        tr := &cf.tracks[ai]
+        pv.codec_name = core.sel_s(tr.codec_name.len > 0, tr.codec_name + "", pv.format + "")
+        pv.sample_rate = tr.sample_rate
+        pv.channels = tr.channels
+        if tr.duration_ms > 0 { pv.duration_ms = tr.duration_ms }
+        if pv.duration_ms > 0 {
+            pv.bitrate_kbps = (file_size * 8) / pv.duration_ms
+        }
+    }
+    if data.len <= MAX_IMG_BYTES {
+        clip := video.decode_audio(data) >>> (err) {
+            _ := err
+            << pv
+        }
+        if clip.samples.len > 0 {
+            if pv.sample_rate <= 0 { pv.sample_rate = clip.sample_rate }
+            if pv.channels <= 0 { pv.channels = clip.channels }
+            if pv.duration_ms <= 0 { pv.duration_ms = clip.duration_ms }
+            pv.waveform = compute_waveform_64(&clip.samples)
+            pv.pcm_48k = wav.resample_to_stereo_48k(&clip)
+            pv.has_pcm = pv.pcm_48k.len > 0
+        }
+    }
+    $parts := pv.codec_name + ""
+    if pv.sample_rate > 0 { parts = parts + " · " + str(pv.sample_rate) + "Hz" }
+    if pv.channels > 0 { parts = parts + " · " + str(pv.channels) + "ch" }
+    pv.summary = parts
+    << pv
+}
+
+pub fn decode_video_preview_bytes(data &[]u8, ext &string, file_size int) PreviewData {
+    $pv := empty_preview_data()
+    pv.kind = PREV_VIDEO
+    pv.format = ascii_upper(ext)
+    if data.len < 8 { << pv }
+
+    cf := container.demux(data)
+    if cf.format.len > 0 { pv.format = ascii_upper(&cf.format) }
+    pv.duration_ms = cf.duration_ms
+    vi := container.find_video_track(&cf)
+    if vi >= 0 {
+        vt := &cf.tracks[vi]
+        pv.codec_name = vt.codec_name + ""
+        pv.vid_w = vt.width
+        pv.vid_h = vt.height
+        pv.fps_num = vt.fps_num
+        pv.fps_den = core.max_i(1, vt.fps_den)
+        if vt.duration_ms > 0 { pv.duration_ms = vt.duration_ms }
+        pv.frame_count = vt.samples.len
+    }
+    ai := container.find_audio_track(&cf)
+    if ai >= 0 {
+        pv.acodec_name = cf.tracks[ai].codec_name + ""
+        pv.sample_rate = cf.tracks[ai].sample_rate
+        pv.channels = cf.tracks[ai].channels
+    }
+    if pv.duration_ms > 0 {
+        pv.bitrate_kbps = (file_size * 8) / pv.duration_ms
+    }
+
+    if data.len <= 25165824 {
+        clip := video.decode(data) >>> (err) {
+            _ := err
+            << pv
+        }
+        if clip.format.len > 0 { pv.format = ascii_upper(&clip.format) }
+        if clip.codec.len > 0 { pv.codec_name = clip.codec + "" }
+        if clip.width > 0 { pv.vid_w = clip.width }
+        if clip.height > 0 { pv.vid_h = clip.height }
+        if clip.fps_num > 0 {
+            pv.fps_num = clip.fps_num
+            pv.fps_den = core.max_i(1, clip.fps_den)
+        }
+        if clip.duration_ms > 0 { pv.duration_ms = clip.duration_ms }
+        fc := video.frame_count(&clip)
+        if fc > 0 {
+            pv.frame_count = fc
+            lim := core.min_i(fc, MAX_VIDEO_CACHED_FRAMES)
+            for fi in 0:lim {
+                rgba := video.decode_frame(&clip, fi) >>> (err) {
+                    _ := err
+                    ->
+                }
+                pimg := image_rgba_to_preview(&rgba, pv.format + "")
+                if pimg.width > 0 {
+                    if pv.img.width == 0 {
+                        pv.img = PreviewImage{
+                            width: pimg.width, height: pimg.height,
+                            orig_w: pimg.orig_w, orig_h: pimg.orig_h,
+                            format: pimg.format + "", rgba: clone_u8(&pimg.rgba)
+                        }
+                    }
+                    pv.frames.push(PreviewImage{
+                        width: pimg.width, height: pimg.height,
+                        orig_w: pimg.orig_w, orig_h: pimg.orig_h,
+                        format: pimg.format + "", rgba: clone_u8(&pimg.rgba)
+                    })
+                    pv.frame_pts.push(clip.frames[fi].pts_ms)
+                }
+            }
+        }
+        if clip.has_audio && clip.audio.samples.len > 0 {
+            pv.waveform = compute_waveform_64(&clip.audio.samples)
+            pv.pcm_48k = wav.resample_to_stereo_48k(&clip.audio)
+            pv.has_pcm = pv.pcm_48k.len > 0
+        }
+    }
+    if pv.vid_w > 0 && pv.vid_h > 0 {
+        pv.summary = str(pv.vid_w) + "×" + str(pv.vid_h)
+        if pv.fps_num > 0 {
+            fps := pv.fps_num / core.max_i(1, pv.fps_den)
+            if fps > 0 { pv.summary = pv.summary + " · " + str(fps) + "fps" }
+        }
+        if pv.codec_name.len > 0 { pv.summary = pv.summary + " · " + pv.codec_name }
+    }
+    << pv
+}
+
+fn clone_u8(src &[]u8) []u8 {
+    $out := []u8{}
+    out.resize_zero(src.len)
+    for i in 0:src.len { out[i] = src[i] }
+    << out
+}
+
+pub fn decode_archive_preview_bytes(raw &string, ext &string) PreviewData {
+    $pv := empty_preview_data()
+    pv.kind = PREV_ARCHIVE
+    e := core.to_lower_ascii(ext)
+    pv.format = ascii_upper(&e)
+    if e == "zip" {
+        $zr := zip.new_reader(raw) >>> (err) {
+            _ := err
+            << pv
+        }
+        for _ in 0:2000 {
+            f := zr.next() >>> (err) {
+                _ := err
+                <-
+            }
+            if f.name.len == 0 { <- }
+            is_d := f.is_dir()
+            pv.archive_count += 1
+            if !is_d { pv.archive_total_bytes += f.uncompressed_size }
+            if pv.archive_entries.len < 40 {
+                pv.archive_entries.push(ArchiveEntryItem{name: f.name + "", size: f.uncompressed_size, is_dir: is_d})
+            }
+        }
+        pv.summary = str(pv.archive_count) + " entries · " + core.format_bytes(pv.archive_total_bytes)
+        << pv
+    }
+    $tar_data := *raw + ""
+    if e == "gz" || e == "tgz" {
+        pv.format = "TAR.GZ"
+        tar_data = gzip.decompress_limit(raw, MAX_ARCHIVE_BYTES) >>> (err) {
+            _ := err
+            << pv
+        }
+    }
+    if e == "tar" || e == "tgz" || e == "gz" {
+        $tr := tar.new_reader(&tar_data) >>> (err) {
+            _ := err
+            << pv
+        }
+        for _ in 0:2000 {
+            f := tr.next() >>> (err) {
+                _ := err
+                <-
+            }
+            if f.name.len == 0 { <- }
+            is_d := f.typeflag == tar.TYPE_DIR || core.ends_with(&f.name, "/")
+            pv.archive_count += 1
+            if !is_d { pv.archive_total_bytes += f.size }
+            if pv.archive_entries.len < 40 {
+                pv.archive_entries.push(ArchiveEntryItem{name: f.name + "", size: f.size, is_dir: is_d})
+            }
+        }
+        pv.summary = str(pv.archive_count) + " entries · " + core.format_bytes(pv.archive_total_bytes)
+    }
+    << pv
+}
+
+fn pdf_extract_paren_field(raw &string, key &string) string {
+    pos := core.index_of(raw, *key + " (", 0)
+    $p0 := pos
+    if p0 < 0 { p0 = core.index_of(raw, *key + "(", 0) }
+    if p0 < 0 { << "" }
+    lp := core.index_of_byte(raw, 40, p0)
+    if lp < 0 { << "" }
+    rp := core.index_of_byte(raw, 41, lp + 1)
+    if rp <= lp + 1 { << "" }
+    s := (*raw)[lp + 1 : core.min_i(rp, lp + 81)]
+    << strings.trim_space(&s)
+}
+
+fn decode_pdf_preview(path &string) PreviewData {
+    $pv := empty_preview_data()
+    pv.kind = PREV_PDF
+    pv.format = "PDF"
+    raw := plat.fs_read_head(path, 524288)
+    if raw.len < 8 || !core.starts_with(&raw, "%PDF-") { << pv }
+    pv.pdf_version = raw[5 : core.min_i(8, raw.len)]
+    $pos := 0
+    $pages := 0
+    for _ in 0:5000 {
+        idx := core.index_of(&raw, "/Type", pos)
+        if idx < 0 { <- }
+        $q := idx + 5
+        while q < raw.len && ((raw[q] & 255) == 32 || (raw[q] & 255) == 9 || (raw[q] & 255) == 10 || (raw[q] & 255) == 13) { q += 1 }
+        if q + 5 <= raw.len && raw[q : q + 5] == "/Page" {
+            if q + 5 >= raw.len || (raw[q + 5] & 255) != 115 {
+                pages += 1
+            }
+        }
+        pos = idx + 5
+    }
+    pv.pdf_pages = pages
+    pv.pdf_title = pdf_extract_paren_field(&raw, &"/Title")
+    pv.pdf_author = pdf_extract_paren_field(&raw, &"/Author")
+    pv.summary = "PDF " + pv.pdf_version + core.sel_s(pages > 0, " · " + str(pages) + " pages", "")
+    << pv
+}
+
+pub fn build_preview_for_item(path &string, ext &string, kind int, is_dir bool, size int) PreviewData {
+    if is_dir {
+        $pv := empty_preview_data()
+        pv.path = *path + ""
+        pv.kind = PREV_DIR
+        << pv
+    }
+    e := core.to_lower_ascii(ext)
+    if e == "pdf" {
+        $pv := decode_pdf_preview(path)
+        pv.path = *path + ""
+        << pv
+    }
+    if e == "svg" {
+        $pv := empty_preview_data()
+        pv.path = *path + ""
+        pv.kind = PREV_IMAGE
+        pv.is_svg = true
+        pv.format = "SVG"
+        raw := plat.fs_read_head(path, 65536)
+        if raw.len > 0 {
+            vw := parse_xml_attr(&raw, &"width")
+            vh := parse_xml_attr(&raw, &"height")
+            vb := parse_xml_attr(&raw, &"viewBox")
+            pv.summary = core.sel_s(vw.len > 0 && vh.len > 0, vw + " × " + vh + " (Vector)", core.sel_s(vb.len > 0, "viewBox " + vb, "SVG Vector"))
+            parts := strings.split(&raw, "\n")
+            for i in 0:core.min_i(160, parts.len) {
+                $ln := parts[i] + ""
+                if ln.len > 0 && (ln[ln.len - 1] & 255) == 13 { ln = ln[0 : ln.len - 1] }
+                pv.lines.push(ln)
+            }
+        }
+        << pv
+    }
+    if kind == core.KIND_IMAGE && (e == "png" || e == "jpg" || e == "jpeg" || e == "gif" || e == "webp" || e == "bmp") {
+        $pv := empty_preview_data()
+        pv.path = *path + ""
+        pv.kind = PREV_IMAGE
+        pv.format = ascii_upper(&e)
+        if size <= MAX_IMG_BYTES {
+            raw := plat.fs_read_head(path, MAX_IMG_BYTES)
+            pimg := decode_image_preview_bytes(&raw)
+            if pimg.width > 0 {
+                pv.img = PreviewImage{
+                    width: pimg.width, height: pimg.height,
+                    orig_w: pimg.orig_w, orig_h: pimg.orig_h,
+                    format: pimg.format + "", rgba: clone_u8(&pimg.rgba)
+                }
+                pv.format = ascii_upper(&pv.img.format)
+                pv.summary = str(pv.img.orig_w) + " × " + str(pv.img.orig_h) + " · " + pv.format
+            }
+        } else {
+            pv.summary = pv.format + " · " + core.format_bytes(size) + " (too large)"
+        }
+        << pv
+    }
+    if kind == core.KIND_AUDIO {
+        $lim := core.min_i(core.max_i(size, 65536), MAX_AUDIO_BYTES)
+        if plat.platform_is_xuos() { lim = core.min_i(lim, 262144) }
+        bytes := plat.fs_read_bytes(path, lim)
+        $pv := decode_audio_preview_bytes(&bytes, &e, size)
+        pv.path = *path + ""
+        << pv
+    }
+    if kind == core.KIND_VIDEO {
+        $lim := core.min_i(core.max_i(size, 262144), MAX_VIDEO_BYTES)
+        if plat.platform_is_xuos() { lim = core.min_i(lim, 262144) }
+        bytes := plat.fs_read_bytes(path, lim)
+        $pv := decode_video_preview_bytes(&bytes, &e, size)
+        pv.path = *path + ""
+        << pv
+    }
+    if kind == core.KIND_ARCHIVE && (e == "zip" || e == "tar" || e == "gz" || e == "tgz") && size <= MAX_ARCHIVE_BYTES {
+        raw := plat.fs_read_head(path, MAX_ARCHIVE_BYTES)
+        $pv := decode_archive_preview_bytes(&raw, &e)
+        pv.path = *path + ""
+        << pv
+    }
+    if core.is_text_ext(&e) || core.ends_with(path, "/motd") {
+        $pv := empty_preview_data()
+        pv.path = *path + ""
+        pv.kind = PREV_TEXT
+        pv.format = core.sel_s(e.len > 0, ascii_upper(&e), "TEXT")
+        raw := plat.fs_read_head(path, 65536)
+        if raw.len > 0 {
+            parts := strings.split(&raw, "\n")
+            for i in 0:core.min_i(240, parts.len) {
+                $ln := parts[i] + ""
+                if ln.len > 0 && (ln[ln.len - 1] & 255) == 13 { ln = ln[0 : ln.len - 1] }
+                if ln.len > 140 { ln = ln[0:140] + "…" }
+                pv.lines.push(ln)
+            }
+            pv.summary = str(parts.len) + " lines · " + pv.format
+        }
+        << pv
+    }
+    $pv := empty_preview_data()
+    pv.path = *path + ""
+    pv.kind = PREV_HEX
+    pv.format = core.sel_s(e.len > 0, ascii_upper(&e), "BIN")
+    << pv
+}

@@ -1,0 +1,182 @@
+@folio/store
+$xuos
+
+core #folio/core
+#time
+
+pub struct CacheDb {
+    pub db_path string
+    pub backend string
+    pub mem MemStore
+}
+
+pub fn open_cache_db(db_path string) CacheDb {
+    << CacheDb{
+        db_path: db_path,
+        backend: "xuos-mem",
+        mem: mem_store_new("", false)
+    }
+}
+
+pub fn (c $&CacheDb) close() {}
+
+pub fn (c $&CacheDb) checkpoint() {}
+
+pub fn (c &CacheDb) list_roots() []IndexedRoot {
+    $out := []IndexedRoot{}
+    for i in 0:c.mem.roots.len {
+        r := &c.mem.roots[i]
+        out.push(IndexedRoot{id: r.id, path: r.path + "", enabled: r.enabled, last_scan_ms: r.last_scan_ms, file_count: r.file_count, watch: r.watch})
+    }
+    << out
+}
+
+pub fn (c $&CacheDb) ensure_root(path string) int {
+    << c.mem.ensure_root(path)
+}
+
+pub fn (c $&CacheDb) remove_root(root_id int) {
+    c.mem.remove_root(root_id)
+}
+
+pub fn (c $&CacheDb) update_root_scan_meta(root_id int, last_scan_ms int, file_count int) {
+    c.mem.update_root_scan_meta(root_id, last_scan_ms, file_count)
+}
+
+pub fn (c &CacheDb) load_all_entries() []IndexedEntry {
+    $out := []IndexedEntry{}
+    for i in 0:c.mem.entries.len {
+        e := &c.mem.entries[i]
+        out.push(IndexedEntry{
+            id: e.id, root_id: e.root_id, path: e.path + "", parent_dir: e.parent_dir + "",
+            name: e.name + "", name_lower: e.name_lower + "", ext: e.ext + "",
+            kind: e.kind, is_dir: e.is_dir, size: e.size, mtime_ns: e.mtime_ns,
+            mode: e.mode, ino: e.ino, gen: e.gen
+        })
+    }
+    << out
+}
+
+pub fn (c &CacheDb) load_dir_mtimes(root_id int) []DirMtimeRec {
+    _ := root_id
+    << []DirMtimeRec{}
+}
+
+pub fn (c $&CacheDb) upsert_entries_batch(root_id int, gen int, batch &[]IndexedEntry) {
+    _ := root_id
+    _ := gen
+    for i in 0:batch.len {
+        c.mem.upsert_single_entry(&batch[i])
+    }
+}
+
+pub fn (c $&CacheDb) upsert_dir_mtimes_batch(root_id int, gen int, dirs &[]DirMtimeRec) {
+    _ := root_id
+    _ := gen
+    _ := dirs
+}
+
+pub fn (c $&CacheDb) mark_dir_entries_gen(root_id int, parent_dir &string, gen int) {
+    for i in 0:c.mem.entries.len {
+        if c.mem.entries[i].root_id == root_id && c.mem.entries[i].parent_dir == *parent_dir {
+            c.mem.entries[i].gen = gen
+        }
+    }
+}
+
+pub fn (c $&CacheDb) prune_stale_entries(root_id int, gen int) {
+    c.mem.prune_stale_entries(root_id, gen)
+}
+
+pub fn (c $&CacheDb) upsert_single_entry(entry &IndexedEntry) {
+    c.mem.upsert_single_entry(entry)
+}
+
+pub fn (c $&CacheDb) delete_entry_tree(path &string) {
+    c.mem.delete_entry_tree(path)
+}
+
+pub fn (c $&CacheDb) rename_entry_tree(old_path &string, new_path &string, new_name &string, new_parent &string) {
+    c.mem.rename_entry_tree(old_path, new_path, new_name, new_parent)
+}
+
+pub fn (c &CacheDb) list_tags() []TagDef {
+    << c.mem.list_tags()
+}
+
+pub fn (c $&CacheDb) create_tag(name string, color_rgb int) int {
+    << c.mem.create_tag(name, color_rgb)
+}
+
+pub fn (c $&CacheDb) update_tag(tag_id int, name string, color_rgb int) bool {
+    << c.mem.update_tag(tag_id, name, color_rgb)
+}
+
+pub fn (c $&CacheDb) delete_tag(tag_id int) bool {
+    << c.mem.delete_tag(tag_id)
+}
+
+pub fn (c $&CacheDb) attach_tag(path string, tag_id int, ino int) bool {
+    ms := int(time.now() / 1000000)
+    << c.mem.attach_tag(path, tag_id, ino, ms)
+}
+
+pub fn (c $&CacheDb) detach_tag(path string, tag_id int) bool {
+    << c.mem.detach_tag(path, tag_id)
+}
+
+pub fn (c &CacheDb) load_all_file_tags() []FileTagLink {
+    $out := []FileTagLink{}
+    for i in 0:c.mem.file_tags.len {
+        ft := &c.mem.file_tags[i]
+        out.push(FileTagLink{path: ft.path + "", tag_id: ft.tag_id, ino: ft.ino, tagged_ms: ft.tagged_ms})
+    }
+    << out
+}
+
+pub fn (c $&CacheDb) reconcile_moved_tags(root_id int) {
+    c.mem.reconcile_moved_tags(root_id)
+}
+
+pub fn (c $&CacheDb) record_open(path string, now_ms int) {
+    c.mem.record_open(path, now_ms)
+}
+
+pub fn (c &CacheDb) load_all_frecency() []FrecencyRec {
+    $out := []FrecencyRec{}
+    for i in 0:c.mem.frecency.len {
+        fr := &c.mem.frecency[i]
+        out.push(FrecencyRec{path: fr.path + "", open_count: fr.open_count, last_open_ms: fr.last_open_ms})
+    }
+    << out
+}
+
+pub fn (c &CacheDb) stats() DbStats {
+    << c.mem.stats("xuos-mem", c.db_path + "")
+}
+
+pub fn (c &CacheDb) next_scan_gen(root_id int) int {
+    _ := root_id
+    << 1
+}
+
+pub fn (c $&CacheDb) reset_entries_for_xuos(entries &[]IndexedEntry) {
+    c.mem.entries = []IndexedEntry{}
+    for i in 0:entries.len {
+        c.mem.upsert_single_entry(&entries[i])
+    }
+    _ := core.KIND_DIR
+}
+
+pub fn (c &CacheDb) has_persisted_trigrams() bool {
+    << false
+}
+
+pub fn (c $&CacheDb) take_persisted_trigrams() SegmentTrigramPack {
+    << empty_trigram_pack()
+}
+
+pub fn (c $&CacheDb) compact_with_trigrams(pack &SegmentTrigramPack) bool {
+    _ := pack
+    << false
+}

@@ -1,0 +1,165 @@
+@folio/index
+
+core #folio/core
+#regexp
+
+pub struct TermMatch {
+    pub matched bool
+    pub score int
+    pub starts []int
+    pub lens []int
+    pub path_only bool
+}
+
+fn is_word_boundary_prev(name &string, pos int) bool {
+    if pos <= 0 { << true }
+    prev := (*name)[pos - 1] & 255
+    if prev == 47 || prev == 92 || prev == 95 || prev == 45 || prev == 46 || prev == 32 {
+        << true
+    }
+    cur := (*name)[pos] & 255
+    if prev >= 97 && prev <= 122 && cur >= 65 && cur <= 90 {
+        << true
+    }
+    << false
+}
+
+fn stem_len_of(name &string) int {
+    dot := core.last_index_of_byte(name, 46)
+    if dot > 0 { << dot }
+    << name.len
+}
+
+pub fn fuzzy_match_score(name_low &string, orig_name &string, needle_low &string, out_starts $&[]int, out_lens $&[]int) int {
+    if needle_low.len == 0 { << 0 }
+    if needle_low.len > name_low.len { << -1 }
+    $qi := 0
+    $ni := 0
+    $score := 110
+    $prev_match := -2
+    $starts := []int{}
+    $lens := []int{}
+    while qi < needle_low.len && ni < name_low.len {
+        qc := (*needle_low)[qi] & 255
+        if ((*name_low)[ni] & 255) == qc {
+            if ni == prev_match + 1 {
+                score += 24
+                if lens.len > 0 { lens[lens.len - 1] += 1 }
+            } else {
+                starts.push(ni)
+                lens.push(1)
+                if ni > 0 && prev_match >= 0 {
+                    gap := ni - prev_match - 1
+                    score -= core.min_i(25, gap * 2)
+                }
+            }
+            if is_word_boundary_prev(orig_name, ni) { score += 32 }
+            if ni == 0 { score += 28 }
+            prev_match = ni
+            qi += 1
+        }
+        ni += 1
+    }
+    if qi < needle_low.len { << -1 }
+    out_starts.clear()
+    for si in 0:starts.len { out_starts.push(starts[si]) }
+    out_lens.clear()
+    for li in 0:lens.len { out_lens.push(lens[li]) }
+    << core.clamp_i(score, 60, 295)
+}
+
+pub fn score_term(name_orig &string, name_low &string, path_low &string, needle_low &string, exact_phrase bool) TermMatch {
+    if needle_low.len == 0 {
+        << TermMatch{matched: true, score: 0, starts: []int{}, lens: []int{}, path_only: false}
+    }
+    if *name_low == *needle_low {
+        << TermMatch{matched: true, score: 1000, starts: [0], lens: [name_orig.len], path_only: false}
+    }
+    slen := stem_len_of(name_low)
+    if slen == needle_low.len && core.starts_with(name_low, *needle_low + "") {
+        << TermMatch{matched: true, score: 850, starts: [0], lens: [needle_low.len], path_only: false}
+    }
+    if core.starts_with(name_low, *needle_low + "") {
+        << TermMatch{matched: true, score: 620, starts: [0], lens: [needle_low.len], path_only: false}
+    }
+    sub_i := core.index_of(name_low, *needle_low + "", 0)
+    if sub_i >= 0 {
+        if is_word_boundary_prev(name_orig, sub_i) {
+            << TermMatch{matched: true, score: 460 - core.min_i(40, sub_i), starts: [sub_i], lens: [needle_low.len], path_only: false}
+        }
+        << TermMatch{matched: true, score: 320 - core.min_i(40, sub_i), starts: [sub_i], lens: [needle_low.len], path_only: false}
+    }
+    if !exact_phrase {
+        $fs := []int{}
+        $fl := []int{}
+        fz := fuzzy_match_score(name_low, name_orig, needle_low, $&fs, $&fl)
+        if fz >= 0 {
+            << TermMatch{matched: true, score: fz, starts: fs, lens: fl, path_only: false}
+        }
+    }
+    // Check full path (e.g. "src/main.xu" or parent directory name match).
+    p_i := core.index_of(path_low, *needle_low + "", 0)
+    if p_i >= 0 {
+        << TermMatch{matched: true, score: 90, starts: []int{}, lens: []int{}, path_only: true}
+    }
+    << TermMatch{matched: false, score: 0, starts: []int{}, lens: []int{}, path_only: false}
+}
+
+pub fn glob_match_ci(pat_low &string, text_low &string) bool {
+    $pi := 0
+    $ti := 0
+    $star_p := -1
+    $star_t := -1
+    while ti < text_low.len {
+        if pi < pat_low.len && (((*pat_low)[pi] & 255) == 63 || ((*pat_low)[pi] & 255) == ((*text_low)[ti] & 255)) {
+            pi += 1
+            ti += 1
+        } else if pi < pat_low.len && ((*pat_low)[pi] & 255) == 42 {
+            star_p = pi
+            star_t = ti
+            pi += 1
+        } else if star_p >= 0 {
+            pi = star_p + 1
+            star_t += 1
+            ti = star_t
+        } else {
+            << false
+        }
+    }
+    while pi < pat_low.len && ((*pat_low)[pi] & 255) == 42 { pi += 1 }
+    << pi == pat_low.len
+}
+
+pub fn regex_match_safe(pattern &string, text &string) bool {
+    if pattern.len == 0 { << true }
+    re := regexp.compile(*pattern + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << re.match_string(text)
+}
+
+pub fn size_matches(sz int, cmp_op int, a int, b int) bool {
+    if cmp_op == 0 { << sz == a }
+    if cmp_op == 1 { << sz > a }
+    if cmp_op == 2 { << sz >= a }
+    if cmp_op == 3 { << sz < a }
+    if cmp_op == 4 { << sz <= a }
+    if cmp_op == 5 { << sz >= a && sz <= b }
+    << true
+}
+
+pub fn mtime_matches(mtime_ns int, cmp_op int, cutoff_ns int) bool {
+    if mtime_ns <= 0 { << false }
+    if cmp_op == 1 { << mtime_ns >= cutoff_ns }
+    if cmp_op == 2 { << mtime_ns <= cutoff_ns }
+    << true
+}
+
+pub fn rank_bonus(name_len int, path_depth int, is_dir bool, open_count int, has_tags bool) int {
+    $b := core.max_i(0, 60 - name_len - path_depth * 3)
+    if is_dir { b += 12 }
+    if open_count > 0 { b += core.min_i(150, open_count * 12) }
+    if has_tags { b += 25 }
+    << b
+}

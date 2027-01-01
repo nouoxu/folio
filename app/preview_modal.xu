@@ -1,0 +1,428 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+rend #folio/render
+#time
+
+pub fn quicklook_modal_rect(app &FolioApp) core.Rect {
+    mw := core.clamp_i(app.width - 120, 480, 860)
+    mh := core.clamp_i(app.height - 96, 360, 620)
+    << core.Rect{x: (app.width - mw) / 2, y: (app.height - mh) / 2, w: mw, h: mh}
+}
+
+pub fn draw_checker_bg(raster $&plat.SwRaster, x int, y int, w int, h int, dark bool) {
+    c0 := core.sel_i(dark, 0x1E222D, 0xE2E8F0)
+    c1 := core.sel_i(dark, 0x262B38, 0xF8FAFC)
+    tile := 14
+    raster.fill_rect(x, y, w, h, c0)
+    $yy := y
+    $ry := 0
+    while yy < y + h {
+        ch := core.min_i(tile, y + h - yy)
+        $xx := x
+        $rx := 0
+        while xx < x + w {
+            if ((rx + ry) & 1) == 1 {
+                cw := core.min_i(tile, x + w - xx)
+                raster.fill_rect(xx, yy, cw, ch, c1)
+            }
+            xx += tile
+            rx += 1
+        }
+        yy += tile
+        ry += 1
+    }
+}
+
+pub fn draw_waveform(raster $&plat.SwRaster, bars &[]int, x int, y int, w int, h int, progress_pm int, acc_col int, bg_col int) {
+    if bars.len == 0 || w <= 0 || h <= 0 { << }
+    n := bars.len
+    gap := 2
+    bw := core.max_i(2, (w - gap * (n - 1)) / n)
+    tot_w := bw * n + gap * (n - 1)
+    sx0 := x + (w - tot_w) / 2
+    mid_y := y + h / 2
+    for i in 0:n {
+        val := core.clamp_i(bars[i], 6, 100)
+        bh := core.max_i(4, ((h - 8) * val) / 100)
+        bx := sx0 + i * (bw + gap)
+        by := mid_y - bh / 2
+        done := (i * 1000) / n <= progress_pm
+        col := core.sel_i(done, acc_col, bg_col)
+        raster.fill_rounded_rect(bx, by, bw, bh, 2, col)
+    }
+}
+
+pub fn draw_image_fit(raster $&plat.SwRaster, img &PreviewImage, x int, y int, w int, h int, checker bool, dark bool) {
+    if img.width <= 0 || img.height <= 0 || w <= 0 || h <= 0 { << }
+    if checker { draw_checker_bg(raster, x, y, w, h, dark) }
+    $dw := w
+    $dh := (w * img.height) / img.width
+    if dh > h {
+        dh = h
+        dw = (h * img.width) / img.height
+    }
+    dw = core.max_i(1, dw)
+    dh = core.max_i(1, dh)
+    dx := x + (w - dw) / 2
+    dy := y + (h - dh) / 2
+    raster.blit_rgba_scaled(&img.rgba, img.width, img.height, dx, dy, dw, dh)
+}
+
+pub fn (a $&FolioApp) stop_preview_media() {
+    a.ql_playing = false
+    a.audio_player.stop()
+}
+
+pub fn (a $&FolioApp) open_quicklook() {
+    if a.glance.path.len == 0 { << }
+    a.modal = MODAL_QUICKLOOK
+    a.ql_scroll = 0
+    a.ql_pos_ms = 0
+    a.ql_playing = false
+    a.ql_last_tick_ms = int(time.now() / 1000000)
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) close_quicklook() {
+    a.stop_preview_media()
+    if a.modal == MODAL_QUICKLOOK { a.modal = MODAL_NONE }
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) quicklook_toggle_play() {
+    pv := &a.preview
+    if pv.kind != PREV_AUDIO && pv.kind != PREV_VIDEO { << }
+    if a.ql_playing {
+        a.ql_playing = false
+        if pv.has_pcm { a.audio_player.pause_playback() }
+        a.needs_full_redraw = true
+        <<
+    }
+    if pv.duration_ms > 0 && a.ql_pos_ms >= pv.duration_ms - 50 {
+        a.ql_pos_ms = 0
+        if pv.has_pcm { a.audio_player.seek_ms(0) }
+    }
+    if pv.has_pcm {
+        if a.audio_player.total_samples != pv.pcm_48k.len {
+            $pcm_copy := []i16{}
+            pcm_copy.resize_zero(pv.pcm_48k.len)
+            for i in 0:pv.pcm_48k.len { pcm_copy[i] = pv.pcm_48k[i] }
+            a.audio_player.load_pcm(48000, 2, pcm_copy)
+            if a.ql_pos_ms > 0 { a.audio_player.seek_ms(a.ql_pos_ms) }
+        }
+        _ := a.audio_player.start_or_resume()
+    }
+    a.ql_playing = true
+    a.ql_last_tick_ms = int(time.now() / 1000000)
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) quicklook_seek_pm(pm int) {
+    dur := a.preview.duration_ms
+    if dur <= 0 { << }
+    pos := core.clamp_i((dur * core.clamp_i(pm, 0, 1000)) / 1000, 0, dur)
+    a.ql_pos_ms = pos
+    if a.preview.has_pcm && a.audio_player.total_samples > 0 {
+        a.audio_player.seek_ms(pos)
+    }
+    if a.preview.frames.len > 0 {
+        $best := 0
+        for i in 0:a.preview.frame_pts.len {
+            if a.preview.frame_pts[i] <= pos { best = i }
+        }
+        a.preview.cur_frame = best
+    }
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) quicklook_step_file(delta int) {
+    if a.rows.len == 0 { << }
+    a.stop_preview_media()
+    nrows := a.rows.len
+    t := a.cur_tab_mut()
+    t.sel_idx = (t.sel_idx + delta + nrows) % nrows
+    a.ql_scroll = 0
+    a.ql_pos_ms = 0
+    a.refresh_glance()
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) tick_media_playback() bool {
+    if !a.ql_playing { << false }
+    now_ms := int(time.now() / 1000000)
+    dt := core.clamp_i(now_ms - a.ql_last_tick_ms, 0, 200)
+    a.ql_last_tick_ms = now_ms
+    if a.preview.has_pcm && a.audio_player.active {
+        finished := a.audio_player.pump_chunks()
+        pos := a.audio_player.position_ms()
+        if pos != a.ql_pos_ms { a.ql_pos_ms = pos }
+        if finished {
+            a.ql_playing = false
+            a.ql_pos_ms = 0
+            a.preview.cur_frame = 0
+        }
+    } else {
+        a.ql_pos_ms += dt
+        if a.preview.duration_ms > 0 && a.ql_pos_ms >= a.preview.duration_ms {
+            a.ql_playing = false
+            a.ql_pos_ms = 0
+            a.preview.cur_frame = 0
+        }
+    }
+    if a.preview.kind == PREV_VIDEO && a.preview.frames.len > 0 {
+        $best := 0
+        for i in 0:a.preview.frame_pts.len {
+            if a.preview.frame_pts[i] <= a.ql_pos_ms { best = i }
+        }
+        a.preview.cur_frame = best
+    }
+    << true
+}
+
+pub fn render_quicklook_modal(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    r := quicklook_modal_rect(app)
+    th := &app.theme
+    g := &app.glance
+    pv := &app.preview
+    is_zh := app.loc == "zh-CN"
+
+    raster.fill_rect_alpha(0, 0, app.width, app.height, 0x000000, 168)
+    raster.fill_rounded_rect(r.x + 4, r.y + 8, r.w, r.h, 14, 0x000000)
+    raster.fill_rounded_rect(r.x, r.y, r.w, r.h, 12, th.elevated_bg)
+    raster.draw_rounded_border(r.x, r.y, r.w, r.h, 12, th.border_rgb)
+
+    // Header
+    raster.fill_rect(r.x + 1, r.y + 46, r.w - 2, 1, th.border_rgb)
+    fonts.draw_icon_centered(raster, r.x + 12, r.y + 10, 26, 26, 15.0, core.file_kind_color(g.kind, th), 255, row_kind_icon(g.kind), 0)
+    title_s := core.utf8_truncate_chars(&g.name, 46)
+    _ := fonts.draw_ui_text_cy(raster, r.x + 44, r.y + 8, 22, 13.5, th.fg_rgb, 255, true, &title_s, r.x + 42, r.y + 6, r.x + r.w - 230, r.y + 30)
+    meta_s := core.file_kind_label(g.kind, &g.ext) + " · " + core.format_bytes(g.size) + core.sel_s(pv.summary.len > 0, " · " + pv.summary, "")
+    meta_t := core.utf8_truncate_chars(&meta_s, 64)
+    _ := fonts.draw_mono_text_cy(raster, r.x + 44, r.y + 26, 16, 10.2, th.muted_rgb, 230, false, &meta_t, r.x + 42, r.y + 24, r.x + r.w - 230, r.y + 44)
+
+    // Header Controls: Prev, Next, Open Externally, Close
+    draw_button_box(raster, fonts, th, r.x + r.w - 216, r.y + 10, 28, 26, 6, "<", false, core.rect_contains(r.x + r.w - 216, r.y + 10, 28, 26, app.hover_x, app.hover_y), false)
+    draw_button_box(raster, fonts, th, r.x + r.w - 184, r.y + 10, 28, 26, 6, ">", false, core.rect_contains(r.x + r.w - 184, r.y + 10, 28, 26, app.hover_x, app.hover_y), false)
+    draw_button_box(raster, fonts, th, r.x + r.w - 150, r.y + 10, 92, 26, 6, core.sel_s(is_zh, "系统打开", "Open"), false, core.rect_contains(r.x + r.w - 150, r.y + 10, 92, 26, app.hover_x, app.hover_y), true)
+    draw_button_box(raster, fonts, th, r.x + r.w - 50, r.y + 10, 36, 26, 6, "×", false, core.rect_contains(r.x + r.w - 50, r.y + 10, 36, 26, app.hover_x, app.hover_y), false)
+
+    bx := r.x + 16
+    by := r.y + 58
+    bw := r.w - 32
+    bh := r.h - 74
+
+    if pv.kind == PREV_IMAGE && pv.img.width > 0 {
+        raster.fill_rounded_rect(bx, by, bw, bh - 28, 8, th.canvas_bg)
+        draw_image_fit(raster, &pv.img, bx + 4, by + 4, bw - 8, bh - 36, true, th.is_dark)
+        raster.draw_rounded_border(bx, by, bw, bh - 28, 8, th.border_rgb)
+        ft := pv.format + "  ·  " + str(pv.img.orig_w) + " × " + str(pv.img.orig_h) + " px  ·  " + core.format_bytes(g.size)
+        _ := fonts.draw_mono_text_cy(raster, bx + 8, by + bh - 22, 20, 11.0, th.muted_rgb, 240, false, &ft, bx, by + bh - 24, bx + bw, by + bh)
+    } else if pv.kind == PREV_AUDIO {
+        raster.fill_rounded_rect(bx, by, bw, bh, 10, th.canvas_bg)
+        raster.draw_rounded_border(bx, by, bw, bh, 10, th.border_rgb)
+        ic_sz := 72
+        raster.fill_rounded_rect(bx + 36, by + 36, ic_sz, ic_sz, 16, core.blend_rgb(th.accent_rgb, th.canvas_bg, 60))
+        fonts.draw_icon_centered(raster, bx + 36, by + 36, ic_sz, ic_sz, 34.0, th.accent_rgb, 255, rend.XI_FILE_AUDIO, 0)
+        anm := core.utf8_truncate_chars(&g.name, 40)
+        _ := fonts.draw_ui_text_cy(raster, bx + 128, by + 42, 28, 17.0, th.fg_rgb, 255, true, &anm, bx + 126, by + 38, bx + bw - 28, by + 74)
+        asub := core.sel_s(pv.summary.len > 0, pv.summary + "", pv.format + " Audio") + core.sel_s(pv.bitrate_kbps > 0, " · " + str(pv.bitrate_kbps) + " kbps", "")
+        _ := fonts.draw_mono_text_cy(raster, bx + 128, by + 74, 22, 11.8, th.muted_rgb, 240, false, &asub, bx + 126, by + 70, bx + bw - 28, by + 100)
+
+        // Waveform panel
+        wf_x := bx + 36
+        wf_y := by + 140
+        wf_w := bw - 72
+        wf_h := core.clamp_i(bh - 250, 80, 190)
+        raster.fill_rounded_rect(wf_x - 10, wf_y - 10, wf_w + 20, wf_h + 20, 10, th.elevated_bg)
+        $pm := 0
+        if pv.duration_ms > 0 { pm = (app.ql_pos_ms * 1000) / pv.duration_ms }
+        if pv.waveform.len > 0 {
+            draw_waveform(raster, &pv.waveform, wf_x, wf_y, wf_w, wf_h, pm, th.accent_rgb, core.blend_rgb(th.muted_rgb, th.elevated_bg, 90))
+        } else {
+            $synth := []int{}
+            for si in 0:64 { synth.push(18 + ((si * 37) % 58)) }
+            draw_waveform(raster, &synth, wf_x, wf_y, wf_w, wf_h, pm, th.sky_rgb, core.blend_rgb(th.muted_rgb, th.elevated_bg, 70))
+        }
+
+        // Playback controls & scrubber
+        ctrl_y := by + bh - 82
+        sc_x := bx + 36
+        sc_w := bw - 72
+        raster.fill_rounded_rect(sc_x, ctrl_y, sc_w, 8, 4, core.blend_rgb(th.fg_rgb, th.canvas_bg, 28))
+        fill_w := core.clamp_i((sc_w * pm) / 1000, 0, sc_w)
+        if fill_w > 0 { raster.fill_rounded_rect(sc_x, ctrl_y, fill_w, 8, 4, th.accent_rgb) }
+        raster.fill_circle(sc_x + fill_w, ctrl_y + 4, 6, th.fg_rgb)
+
+        play_lbl := core.sel_s(app.ql_playing, core.sel_s(is_zh, "暂停 Pause", "Pause"), core.sel_s(is_zh, "播放 Play", "Play"))
+        draw_button_box(raster, fonts, th, sc_x, ctrl_y + 20, 112, 34, 7, play_lbl, app.ql_playing, core.rect_contains(sc_x, ctrl_y + 20, 112, 34, app.hover_x, app.hover_y), true)
+        draw_button_box(raster, fonts, th, sc_x + 122, ctrl_y + 20, 76, 34, 7, core.sel_s(is_zh, "停止", "Stop"), false, core.rect_contains(sc_x + 122, ctrl_y + 20, 76, 34, app.hover_x, app.hover_y), false)
+        tm_s := format_duration_ms(app.ql_pos_ms) + " / " + format_duration_ms(pv.duration_ms)
+        _ := fonts.draw_mono_text_cy(raster, sc_x + sc_w - 130, ctrl_y + 20, 34, 12.2, th.fg_rgb, 245, false, &tm_s, sc_x + 210, ctrl_y + 20, sc_x + sc_w, ctrl_y + 54)
+        if !pv.has_pcm {
+            note := core.sel_s(is_zh, "提示: 当前编码建议使用系统播放器完整播放（点击右上角系统打开）", "Note: Use Open button for full hardware codec playback")
+            _ := fonts.draw_ui_text_cy(raster, sc_x + 210, ctrl_y + 20, 34, 10.6, th.muted_rgb, 210, false, &note, sc_x + 206, ctrl_y + 20, sc_x + sc_w - 136, ctrl_y + 54)
+        }
+    } else if pv.kind == PREV_VIDEO {
+        vh := bh - 76
+        raster.fill_rounded_rect(bx, by, bw, vh, 10, 0x05070C)
+        if pv.frames.len > 0 {
+            fi := core.clamp_i(pv.cur_frame, 0, pv.frames.len - 1)
+            draw_image_fit(raster, &pv.frames[fi], bx + 4, by + 4, bw - 8, vh - 8, false, true)
+        } else if pv.img.width > 0 {
+            draw_image_fit(raster, &pv.img, bx + 4, by + 4, bw - 8, vh - 8, false, true)
+        } else {
+            fonts.draw_icon_centered(raster, bx, by + vh / 2 - 48, bw, 56, 44.0, th.sky_rgb, 220, rend.XI_FILE_VIDEO, 0)
+            info_v := pv.format + core.sel_s(pv.vid_w > 0, "  ·  " + str(pv.vid_w) + "×" + str(pv.vid_h), "") + core.sel_s(pv.codec_name.len > 0, "  ·  " + pv.codec_name, "")
+            iw := fonts.ui_text_width_styled(15.0, true, &info_v)
+            _ := fonts.draw_ui_text_cy(raster, bx + (bw - iw) / 2, by + vh / 2 + 16, 26, 15.0, 0xE2E8F0, 245, true, &info_v, bx + 20, by, bx + bw - 20, by + vh)
+            sub_v := core.sel_s(is_zh, "点击右上角「系统打开」使用播放器观看完整视频", "Click Open to watch with system video player")
+            sw_v := fonts.ui_text_width_styled(12.0, false, &sub_v)
+            _ := fonts.draw_ui_text_cy(raster, bx + (bw - sw_v) / 2, by + vh / 2 + 46, 22, 12.0, 0x94A3B8, 225, false, &sub_v, bx + 20, by, bx + bw - 20, by + vh)
+        }
+        raster.draw_rounded_border(bx, by, bw, vh, 10, th.border_rgb)
+        // Video timeline bar
+        ctrl_y := by + vh + 12
+        $pm := 0
+        if pv.duration_ms > 0 { pm = (app.ql_pos_ms * 1000) / pv.duration_ms }
+        raster.fill_rounded_rect(bx, ctrl_y, bw, 8, 4, core.blend_rgb(th.fg_rgb, th.elevated_bg, 28))
+        fw := core.clamp_i((bw * pm) / 1000, 0, bw)
+        if fw > 0 { raster.fill_rounded_rect(bx, ctrl_y, fw, 8, 4, th.accent_rgb) }
+        raster.fill_circle(bx + fw, ctrl_y + 4, 6, th.fg_rgb)
+        play_lbl := core.sel_s(app.ql_playing, core.sel_s(is_zh, "暂停", "Pause"), core.sel_s(is_zh, "播放", "Play"))
+        draw_button_box(raster, fonts, th, bx, ctrl_y + 18, 86, 32, 6, play_lbl, app.ql_playing, core.rect_contains(bx, ctrl_y + 18, 86, 32, app.hover_x, app.hover_y), true)
+        if pv.frames.len > 1 {
+            draw_button_box(raster, fonts, th, bx + 94, ctrl_y + 18, 40, 32, 6, "|<", false, core.rect_contains(bx + 94, ctrl_y + 18, 40, 32, app.hover_x, app.hover_y), false)
+            draw_button_box(raster, fonts, th, bx + 140, ctrl_y + 18, 40, 32, 6, ">|", false, core.rect_contains(bx + 140, ctrl_y + 18, 40, 32, app.hover_x, app.hover_y), false)
+        }
+        vt_s := format_duration_ms(app.ql_pos_ms) + " / " + format_duration_ms(pv.duration_ms) + core.sel_s(pv.frame_count > 0, "  ·  " + str(pv.frame_count) + "f", "")
+        _ := fonts.draw_mono_text_cy(raster, bx + bw - 210, ctrl_y + 18, 32, 11.4, th.muted_rgb, 240, false, &vt_s, bx + 190, ctrl_y + 18, bx + bw, ctrl_y + 50)
+    } else if pv.kind == PREV_ARCHIVE {
+        raster.fill_rounded_rect(bx, by, bw, bh, 8, th.canvas_bg)
+        raster.draw_rounded_border(bx, by, bw, bh, 8, th.border_rgb)
+        hdr := pv.format + "  ·  " + str(pv.archive_count) + " entries  ·  " + core.format_bytes(pv.archive_total_bytes)
+        _ := fonts.draw_ui_text_cy(raster, bx + 16, by + 10, 24, 12.2, th.accent_rgb, 255, true, &hdr, bx + 12, by + 8, bx + bw - 12, by + 36)
+        raster.fill_rect(bx + 12, by + 38, bw - 24, 1, th.border_rgb)
+        $ly := by + 46
+        start_i := core.clamp_i(app.ql_scroll, 0, core.max_i(0, pv.archive_entries.len - 1))
+        for i in start_i:pv.archive_entries.len {
+            if ly + 20 > by + bh - 8 { <- }
+            ae := &pv.archive_entries[i]
+            nm := core.utf8_truncate_chars(&ae.name, 76)
+            _ := fonts.draw_mono_text_cy(raster, bx + 16, ly, 18, 11.2, core.sel_i(ae.is_dir, th.sky_rgb, th.fg_rgb), 240, ae.is_dir, &nm, bx + 14, ly, bx + bw - 110, ly + 20)
+            if !ae.is_dir {
+                sz := core.format_bytes(ae.size)
+                _ := fonts.draw_mono_text_cy(raster, bx + bw - 96, ly, 18, 10.6, th.muted_rgb, 225, false, &sz, bx + bw - 100, ly, bx + bw - 12, ly + 20)
+            }
+            ly += 20
+        }
+    } else if pv.kind == PREV_PDF {
+        raster.fill_rounded_rect(bx, by, bw, bh, 8, th.canvas_bg)
+        raster.draw_rounded_border(bx, by, bw, bh, 8, th.border_rgb)
+        fonts.draw_icon_centered(raster, bx, by + 76, bw, 56, 44.0, th.danger_rgb, 240, rend.XI_FILE_TEXT, 0)
+        ttl := core.sel_s(pv.pdf_title.len > 0, pv.pdf_title + "", g.name + "")
+        tw := fonts.ui_text_width_styled(16.0, true, &ttl)
+        _ := fonts.draw_ui_text_cy(raster, bx + core.max_i(16, (bw - tw) / 2), by + 148, 28, 16.0, th.fg_rgb, 255, true, &ttl, bx + 20, by + 144, bx + bw - 20, by + 180)
+        sub := "PDF " + pv.pdf_version + "  ·  " + str(pv.pdf_pages) + " pages" + core.sel_s(pv.pdf_author.len > 0, "  ·  " + pv.pdf_author, "")
+        sw := fonts.ui_text_width_styled(12.5, false, &sub)
+        _ := fonts.draw_mono_text_cy(raster, bx + core.max_i(16, (bw - sw) / 2), by + 184, 24, 12.5, th.muted_rgb, 240, false, &sub, bx + 20, by + 180, bx + bw - 20, by + 214)
+    } else {
+        raster.fill_rounded_rect(bx, by, bw, bh, 8, th.canvas_bg)
+        raster.draw_rounded_border(bx, by, bw, bh, 8, th.border_rgb)
+        $src_lines := &g.lines
+        if pv.lines.len > 0 { src_lines = &pv.lines }
+        $ly := by + 12
+        start_i := core.clamp_i(app.ql_scroll, 0, core.max_i(0, src_lines.len - 1))
+        for i in start_i:src_lines.len {
+            if ly + 18 > by + bh - 8 { <- }
+            ln_no := str(i + 1)
+            _ := fonts.draw_mono_text_cy(raster, bx + 12, ly, 16, 10.2, th.muted_rgb, 150, false, &ln_no, bx + 8, ly, bx + 48, ly + 18)
+            txt := src_lines[i] + ""
+            $col := th.fg_rgb
+            if core.starts_with(&txt, "//") || core.starts_with(&txt, "#") { col = th.muted_rgb }
+            else if g.is_hex { col = th.muted_rgb }
+            _ := fonts.draw_mono_text_cy(raster, bx + 54, ly, 16, 11.4, col, 245, false, &txt, bx + 52, ly, bx + bw - 14, ly + 18)
+            ly += 18
+        }
+    }
+}
+
+pub fn handle_quicklook_click(a $&FolioApp, mx int, my int) bool {
+    r := quicklook_modal_rect(a)
+    if !core.rect_contains(r.x, r.y, r.w, r.h, mx, my) {
+        a.close_quicklook()
+        << true
+    }
+    if core.rect_contains(r.x + r.w - 216, r.y + 10, 28, 26, mx, my) {
+        a.quicklook_step_file(-1)
+        << true
+    }
+    if core.rect_contains(r.x + r.w - 184, r.y + 10, 28, 26, mx, my) {
+        a.quicklook_step_file(1)
+        << true
+    }
+    if core.rect_contains(r.x + r.w - 150, r.y + 10, 92, 26, mx, my) {
+        gp := a.glance.path + ""
+        gd := a.glance.is_dir
+        a.open_item(&gp, gd)
+        << true
+    }
+    if core.rect_contains(r.x + r.w - 50, r.y + 10, 36, 26, mx, my) {
+        a.close_quicklook()
+        << true
+    }
+    bx := r.x + 16
+    by := r.y + 58
+    bw := r.w - 32
+    bh := r.h - 74
+    if a.preview.kind == PREV_AUDIO {
+        ctrl_y := by + bh - 82
+        sc_x := bx + 36
+        sc_w := bw - 72
+        if core.rect_contains(sc_x, ctrl_y - 6, sc_w, 20, mx, my) {
+            pm := ((mx - sc_x) * 1000) / core.max_i(1, sc_w)
+            a.quicklook_seek_pm(pm)
+            << true
+        }
+        if core.rect_contains(sc_x, ctrl_y + 20, 112, 34, mx, my) {
+            a.quicklook_toggle_play()
+            << true
+        }
+        if core.rect_contains(sc_x + 122, ctrl_y + 20, 76, 34, mx, my) {
+            a.stop_preview_media()
+            a.ql_pos_ms = 0
+            a.needs_full_redraw = true
+            << true
+        }
+    } else if a.preview.kind == PREV_VIDEO {
+        vh := bh - 76
+        ctrl_y := by + vh + 12
+        if core.rect_contains(bx, ctrl_y - 6, bw, 20, mx, my) {
+            pm := ((mx - bx) * 1000) / core.max_i(1, bw)
+            a.quicklook_seek_pm(pm)
+            << true
+        }
+        if core.rect_contains(bx, ctrl_y + 18, 86, 32, mx, my) {
+            a.quicklook_toggle_play()
+            << true
+        }
+        if a.preview.frames.len > 1 {
+            if core.rect_contains(bx + 94, ctrl_y + 18, 40, 32, mx, my) {
+                a.ql_playing = false
+                a.preview.cur_frame = core.max_i(0, a.preview.cur_frame - 1)
+                if a.preview.cur_frame < a.preview.frame_pts.len { a.ql_pos_ms = a.preview.frame_pts[a.preview.cur_frame] }
+                a.needs_full_redraw = true
+                << true
+            }
+            if core.rect_contains(bx + 140, ctrl_y + 18, 40, 32, mx, my) {
+                a.ql_playing = false
+                a.preview.cur_frame = core.min_i(a.preview.frames.len - 1, a.preview.cur_frame + 1)
+                if a.preview.cur_frame < a.preview.frame_pts.len { a.ql_pos_ms = a.preview.frame_pts[a.preview.cur_frame] }
+                a.needs_full_redraw = true
+                << true
+            }
+        }
+    }
+    << true
+}

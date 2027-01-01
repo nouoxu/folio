@@ -1,0 +1,50 @@
+@folio/index
+
+core #folio/core
+plat #folio/platform
+#strings
+
+pub struct GrepHit {
+    pub matched bool
+    pub line_no int
+    pub snippet string
+}
+
+fn is_probably_binary(data &string) bool {
+    lim := core.min_i(512, data.len)
+    for i in 0:lim {
+        if ((*data)[i] & 255) == 0 { << true }
+    }
+    << false
+}
+
+pub fn grep_file_head(path &string, needle_low &string, max_bytes int) GrepHit {
+    miss := GrepHit{matched: false, line_no: 0, snippet: ""}
+    if needle_low.len == 0 || max_bytes <= 0 { << miss }
+    raw := plat.fs_read_head(path, max_bytes)
+    if raw.len == 0 || is_probably_binary(&raw) { << miss }
+    pos := core.index_of_ci(&raw, needle_low, 0)
+    if pos < 0 { << miss }
+    $line_no := 1
+    $line_start := 0
+    for i in 0:pos {
+        if (raw[i] & 255) == 10 {
+            line_no += 1
+            line_start = i + 1
+        }
+    }
+    $line_end := core.index_of_byte(&raw, 10, pos)
+    if line_end < 0 { line_end = raw.len }
+    if line_end > line_start && (raw[line_end - 1] & 255) == 13 {
+        line_end -= 1
+    }
+    $snip := strings.trim_space(&raw[line_start:line_end])
+    if snip.len > 92 {
+        rel := core.max_i(0, pos - line_start - 20)
+        end := core.min_i(snip.len, rel + 88)
+        snip = snip[rel:end]
+        if rel > 0 { snip = "…" + snip }
+        if end < line_end - line_start { snip = snip + "…" }
+    }
+    << GrepHit{matched: true, line_no: line_no, snippet: snip}
+}

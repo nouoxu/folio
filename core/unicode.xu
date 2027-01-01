@@ -1,0 +1,199 @@
+@folio/core
+
+#unicode/utf8
+
+pub const UNICODE_REPLACEMENT = 0xFFFD
+
+pub fn utf8_decode_at(s &string, idx int, out_step $&int) int {
+    n := s.len
+    if idx < 0 || idx >= n {
+        *out_step = 0
+        << 0
+    }
+    b0 := (*s)[idx] & 255
+    if b0 < 0x80 {
+        *out_step = 1
+        << b0
+    }
+    if b0 < 0xC2 || b0 > 0xF4 {
+        *out_step = 1
+        << UNICODE_REPLACEMENT
+    }
+    if b0 < 0xE0 {
+        if idx + 1 >= n {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        b1 := (*s)[idx + 1] & 255
+        if (b1 & 0xC0) != 0x80 {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        *out_step = 2
+        << ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+    }
+    if b0 < 0xF0 {
+        if idx + 1 >= n {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        b1 := (*s)[idx + 1] & 255
+        if (b1 & 0xC0) != 0x80 || (b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0) {
+            *out_step = 1
+            << UNICODE_REPLACEMENT
+        }
+        if idx + 2 >= n {
+            *out_step = 2
+            << UNICODE_REPLACEMENT
+        }
+        b2 := (*s)[idx + 2] & 255
+        if (b2 & 0xC0) != 0x80 {
+            *out_step = 2
+            << UNICODE_REPLACEMENT
+        }
+        *out_step = 3
+        << ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+    }
+    if idx + 1 >= n {
+        *out_step = 1
+        << UNICODE_REPLACEMENT
+    }
+    b1 := (*s)[idx + 1] & 255
+    if (b1 & 0xC0) != 0x80 || (b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 >= 0x90) {
+        *out_step = 1
+        << UNICODE_REPLACEMENT
+    }
+    if idx + 2 >= n {
+        *out_step = 2
+        << UNICODE_REPLACEMENT
+    }
+    b2 := (*s)[idx + 2] & 255
+    if (b2 & 0xC0) != 0x80 {
+        *out_step = 2
+        << UNICODE_REPLACEMENT
+    }
+    if idx + 3 >= n {
+        *out_step = 3
+        << UNICODE_REPLACEMENT
+    }
+    b3 := (*s)[idx + 3] & 255
+    if (b3 & 0xC0) != 0x80 {
+        *out_step = 3
+        << UNICODE_REPLACEMENT
+    }
+    *out_step = 4
+    << ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+}
+
+pub fn utf8_prev_char_start(s &string, idx int) int {
+    if idx <= 0 { << 0 }
+    $pos := min_i(idx - 1, s.len - 1)
+    $steps := 0
+    while pos > 0 && steps < 3 && (((*s)[pos] & 0xC0) == 0x80) {
+        pos -= 1
+        steps += 1
+    }
+    << pos
+}
+
+pub fn utf8_next_char_end(s &string, idx int) int {
+    if idx >= s.len { << s.len }
+    $step := 1
+    _ := utf8_decode_at(s, max_i(0, idx), $&step)
+    if step < 1 { step = 1 }
+    << min_i(s.len, max_i(0, idx) + step)
+}
+
+pub fn utf8_encode_cp(cp int) string {
+    if cp <= 0 || !utf8.valid_rune(cp) { << "" }
+    << utf8.encode(cp) >>> (err) {
+        _ := err
+        << ""
+    }
+}
+
+pub fn append_utf8_cp(out $&string, cp int) {
+    if cp <= 0 { << }
+    if cp < 0x80 {
+        out.push_byte(cp)
+        <<
+    }
+    if cp < 0x800 {
+        out.push_byte(0xC0 | ((cp >> 6) & 0x1F))
+        out.push_byte(0x80 | (cp & 0x3F))
+        <<
+    }
+    if cp >= 0xD800 && cp <= 0xDFFF {
+        append_utf8_cp(out, UNICODE_REPLACEMENT)
+        <<
+    }
+    if cp < 0x10000 {
+        out.push_byte(0xE0 | ((cp >> 12) & 0x0F))
+        out.push_byte(0x80 | ((cp >> 6) & 0x3F))
+        out.push_byte(0x80 | (cp & 0x3F))
+        <<
+    }
+    if cp <= 0x10FFFF {
+        out.push_byte(0xF0 | ((cp >> 18) & 0x07))
+        out.push_byte(0x80 | ((cp >> 12) & 0x3F))
+        out.push_byte(0x80 | ((cp >> 6) & 0x3F))
+        out.push_byte(0x80 | (cp & 0x3F))
+    }
+}
+
+pub fn is_zero_width_cp(cp int) bool {
+    if cp < 32 || (cp >= 0x7F && cp < 0xA0) { << true }
+    if cp == 0x00AD { << true }
+    if cp >= 0x0300 && cp <= 0x036F { << true }
+    if cp >= 0x200B && cp <= 0x200F { << true }
+    if cp >= 0x202A && cp <= 0x202E { << true }
+    if cp >= 0x2060 && cp <= 0x2064 { << true }
+    if cp >= 0xFE00 && cp <= 0xFE0F { << true }
+    if cp == 0xFEFF { << true }
+    if cp >= 0x1F3FB && cp <= 0x1F3FF { << true }
+    << false
+}
+
+pub fn is_wide_cp(cp int) bool {
+    if cp < 0x1100 { << false }
+    if cp <= 0x115F { << true }
+    if cp >= 0x2E80 && cp <= 0x303E { << true }
+    if cp >= 0x3040 && cp <= 0x33BF { << true }
+    if cp >= 0x3400 && cp <= 0x4DBF { << true }
+    if cp >= 0x4E00 && cp <= 0xA4CF { << true }
+    if cp >= 0xAC00 && cp <= 0xD7A3 { << true }
+    if cp >= 0xF900 && cp <= 0xFAFF { << true }
+    if cp >= 0xFE10 && cp <= 0xFE19 { << true }
+    if cp >= 0xFE30 && cp <= 0xFE6B { << true }
+    if cp >= 0xFF01 && cp <= 0xFF60 { << true }
+    if cp >= 0xFFE0 && cp <= 0xFFE6 { << true }
+    if cp >= 0x1F300 && cp <= 0x1F9FF { << true }
+    if cp >= 0x20000 && cp <= 0x3FFFD { << true }
+    << false
+}
+
+pub fn cp_display_width(cp int) int {
+    if cp >= 32 && cp <= 126 { << 1 }
+    if is_zero_width_cp(cp) { << 0 }
+    if is_wide_cp(cp) { << 2 }
+    << 1
+}
+
+pub fn utf8_truncate_chars(s &string, max_cols int) string {
+    if max_cols <= 0 || s.len == 0 { << "" }
+    $vcol := 0
+    $i := 0
+    while i < s.len {
+        $step := 1
+        cp := utf8_decode_at(s, i, $&step)
+        if step <= 0 { <- }
+        cw := cp_display_width(cp)
+        if vcol + cw > max_cols {
+            if i == 0 { << (*s)[0:step] }
+            << (*s)[0:i] + "…"
+        }
+        vcol += cw
+        i += step
+    }
+    << *s + ""
+}

@@ -1,0 +1,47 @@
+@folio/platform
+$xuos
+
+pub struct AudioPlayer {
+    pub active bool
+    pub playing bool
+    pub paused bool
+    pub sample_rate int
+    pub channels int
+    pub cursor_samples int
+    pub total_samples int
+    pub pcm []i16
+}
+
+pub fn audio_player_empty() AudioPlayer {
+    << AudioPlayer{
+        active: false,
+        playing: false,
+        paused: false,
+        sample_rate: 48000,
+        channels: 2,
+        cursor_samples: 0,
+        total_samples: 0,
+        pcm: []i16{}
+    }
+}
+
+pub fn (p $&AudioPlayer) stop() {
+    p.active = false
+    p.playing = false
+    p.paused = false
+    p.cursor_samples = 0
+}
+
+pub fn (p $&AudioPlayer) load_pcm(sample_rate int, channels int, samples []i16) {
+    p.stop()
+    p.sample_rate = sample_rate
+    p.channels = channels
+    p.total_samples = samples.len
+    p.pcm = samples
+}
+
+pub fn (p $&AudioPlayer) start_or_resume() bool { << false }
+pub fn (p $&AudioPlayer) pause_playback() {}
+pub fn (p $&AudioPlayer) seek_ms(pos_ms int) { _ := pos_ms }
+pub fn (p $&AudioPlayer) position_ms() int { << 0 }
+pub fn (p $&AudioPlayer) pump_chunks() bool { << false }

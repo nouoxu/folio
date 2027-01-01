@@ -1,0 +1,101 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+rend #folio/render
+
+pub fn locator_modal_rect(app &FolioApp) core.Rect {
+    mw := core.clamp_i(app.width - 180, 520, 740)
+    mh := core.clamp_i(app.height - 160, 360, 500)
+    mx := (app.width - mw) / 2
+    my := core.max_i(56, (app.height - mh) / 3)
+    << core.Rect{x: mx, y: my, w: mw, h: mh}
+}
+
+pub fn render_locator_modal(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    if app.modal != MODAL_LOCATOR { << }
+    th := &app.theme
+    raster.fill_rect_alpha(0, 0, app.width, app.height, 0x000000, 145)
+
+    r := locator_modal_rect(app)
+    raster.fill_rounded_rect(r.x + 4, r.y + 8, r.w, r.h, 12, 0x000000)
+    raster.fill_rounded_rect(r.x, r.y, r.w, r.h, 10, th.elevated_bg)
+    raster.draw_rounded_border(r.x, r.y, r.w, r.h, 10, core.blend_rgb(th.accent_rgb, th.border_rgb, 140))
+
+    // Search input row
+    iy := r.y + 14
+    raster.fill_rounded_rect(r.x + 14, iy, r.w - 28, 40, 8, th.canvas_bg)
+    raster.draw_rounded_border(r.x + 14, iy, r.w - 28, 40, 8, th.accent_rgb)
+    fonts.draw_icon_centered(raster, r.x + 20, iy, 28, 40, 15.0, th.accent_rgb, 255, rend.XI_FIND, 0)
+    $qtxt := tr(app, "folio.locator_ph")
+    $qcol := th.muted_rgb
+    if app.locator_query.len > 0 {
+        qtxt = app.locator_query + "_"
+        qcol = th.fg_rgb
+    }
+    _ := fonts.draw_mono_text_cy(raster, r.x + 52, iy, 40, 13.0, qcol, 255, false, &qtxt, r.x + 50, iy, r.x + r.w - 140, iy + 40)
+    stat_s := str(app.locator_hits.len) + " · " + format_latency(app.locator_us)
+    sw := fonts.ui_text_width_styled(10.8, false, &stat_s)
+    _ := fonts.draw_mono_text_cy(raster, r.x + r.w - sw - 24, iy, 40, 10.6, th.muted_rgb, 235, false, &stat_s, r.x + r.w - 138, iy, r.x + r.w - 20, iy + 40)
+
+    // Query Syntax Hint Pills
+    hy := iy + 48
+    hints := ["#tag", "ext:xu", "kind:code", "size:>1mb", "mtime:7d", "in:app", "content:foo"]
+    $hx := r.x + 16
+    for i in 0:hints.len {
+        hw := fonts.ui_text_width_styled(10.2, false, &hints[i]) + 14
+        if hx + hw > r.x + r.w - 16 { <- }
+        raster.fill_rounded_rect(hx, hy, hw, 19, 9, th.surface_bg)
+        raster.draw_rounded_border(hx, hy, hw, 19, 9, th.border_rgb)
+        _ := fonts.draw_mono_text_cy(raster, hx + 7, hy, 19, 10.0, th.sky_rgb, 240, false, &hints[i], hx + 4, hy, hx + hw - 4, hy + 19)
+        hx += hw + 6
+    }
+
+    // Ranked Results List
+    ly0 := hy + 28
+    raster.fill_rect(r.x + 12, ly0 - 4, r.w - 24, 1, th.border_rgb)
+    row_h := 40
+    vis := core.max_i(1, (r.y + r.h - 32 - ly0) / row_h)
+
+    if app.locator_hits.len == 0 {
+        empty_s := tr(app, "folio.no_results")
+        _ := fonts.draw_ui_text_cy(raster, r.x + 24, ly0 + 24, 24, 12.6, th.muted_rgb, 210, false, &empty_s, r.x + 16, ly0, r.x + r.w - 16, r.y + r.h - 32)
+    } else {
+        for ri in 0:vis {
+            idx := app.locator_scroll + ri
+            if idx >= app.locator_hits.len { <- }
+            hit := &app.locator_hits[idx]
+            ry := ly0 + ri * row_h
+            is_sel := idx == app.locator_sel
+            is_hov := core.rect_contains(r.x + 10, ry, r.w - 20, row_h - 2, app.hover_x, app.hover_y)
+            if is_sel {
+                raster.fill_rounded_rect(r.x + 10, ry + 1, r.w - 20, row_h - 2, 6, core.blend_rgb(th.accent_rgb, th.elevated_bg, 68))
+                raster.draw_rounded_border(r.x + 10, ry + 1, r.w - 20, row_h - 2, 6, th.accent_rgb)
+            } else if is_hov {
+                raster.fill_rounded_rect(r.x + 10, ry + 1, r.w - 20, row_h - 2, 6, core.blend_rgb(th.fg_rgb, th.elevated_bg, 18))
+            }
+            fonts.draw_icon_centered(raster, r.x + 18, ry, 24, row_h, 15.0, core.file_kind_color(hit.kind, th), 255, row_kind_icon(hit.kind), 0)
+            nm := core.utf8_truncate_chars(&hit.name, 44)
+            draw_highlighted_name(raster, fonts, th, r.x + 48, ry + 2, 20, 12.2, &nm, &hit.match_starts, &hit.match_lens, th.fg_rgb, is_sel || hit.is_dir, r.x + r.w - 150)
+            sub := core.sel_s(hit.content_snippet.len > 0, "L" + str(hit.content_line) + ": " + hit.content_snippet, hit.parent_dir + "")
+            sub_t := core.utf8_truncate_chars(&sub, 62)
+            _ := fonts.draw_mono_text_cy(raster, r.x + 48, ry + 21, 15, 10.0, core.sel_i(hit.content_snippet.len > 0, th.amber_rgb, th.muted_rgb), 220, false, &sub_t, r.x + 46, ry + 20, r.x + r.w - 150, ry + row_h)
+
+            // Tag dots + file size on right
+            $dx := r.x + r.w - 138
+            for ti in 0:core.min_i(3, hit.tag_ids.len) {
+                td := app.tag_by_id(hit.tag_ids[ti])
+                raster.fill_circle(dx, ry + row_h / 2, 3, td.color_rgb)
+                dx += 10
+            }
+            sz_s := core.sel_s(hit.is_dir, "DIR", core.format_bytes(hit.size))
+            _ := fonts.draw_mono_text_cy(raster, r.x + r.w - 86, ry, row_h, 10.6, th.muted_rgb, 225, false, &sz_s, r.x + r.w - 90, ry, r.x + r.w - 18, ry + row_h)
+        }
+    }
+
+    // Footer hints
+    fy := r.y + r.h - 28
+    raster.fill_rect(r.x + 12, fy, r.w - 24, 1, th.border_rgb)
+    ft := core.sel_s(app.loc == "zh-CN", "Enter 定位所在目录 · Cmd+Enter 直接打开 · ↑↓ 选择 · Esc 关闭", "Enter Reveal in folder · Cmd+Enter Open · ↑↓ Move · Esc Close")
+    _ := fonts.draw_ui_text_cy(raster, r.x + 16, fy + 2, 24, 10.6, th.muted_rgb, 220, false, &ft, r.x + 12, fy, r.x + r.w - 12, r.y + r.h)
+}

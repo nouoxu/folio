@@ -1,0 +1,670 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+store #folio/store
+idx #folio/index
+#strings
+#time
+
+fn row_before(a &FileRow, b &FileRow, col int, asc bool) bool {
+    if a.is_dir != b.is_dir { << a.is_dir }
+    $cmp := 0
+    if col == SORT_SIZE {
+        if a.size < b.size { cmp = -1 }
+        else if a.size > b.size { cmp = 1 }
+    } else if col == SORT_KIND {
+        if a.kind < b.kind { cmp = -1 }
+        else if a.kind > b.kind { cmp = 1 }
+        else { cmp = core.strcmp_ci(&a.ext, &b.ext) }
+    } else if col == SORT_MTIME {
+        if a.mtime_ns < b.mtime_ns { cmp = -1 }
+        else if a.mtime_ns > b.mtime_ns { cmp = 1 }
+    }
+    if cmp == 0 { cmp = core.strcmp_ci(&a.name, &b.name) }
+    if asc { << cmp < 0 }
+    << cmp > 0
+}
+
+fn clone_file_row(r &FileRow) FileRow {
+    << FileRow{
+        path: r.path + "", parent_dir: r.parent_dir + "", name: r.name + "", ext: r.ext + "",
+        kind: r.kind, is_dir: r.is_dir, size: r.size, mtime_ns: r.mtime_ns, mode: r.mode, ino: r.ino,
+        tag_ids: clone_ints(&r.tag_ids), match_starts: clone_ints(&r.match_starts), match_lens: clone_ints(&r.match_lens),
+        score: r.score, content_line: r.content_line, content_snippet: r.content_snippet + ""
+    }
+}
+
+fn sort_rows_inplace(rows $&[]FileRow, col int, asc bool) {
+    $i := 1
+    while i < rows.len {
+        $j := i
+        while j > 0 {
+            jm := j - 1
+            if !row_before(&rows[j], &rows[jm], col, asc) { <- }
+            tmp := clone_file_row(&rows[j])
+            rows[j] = clone_file_row(&rows[jm])
+            rows[jm] = tmp
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+fn clone_ints(src &[]int) []int {
+    $out := []int{}
+    for i in 0:src.len { out.push(src[i]) }
+    << out
+}
+
+fn hit_to_row(h &idx.SearchHit) FileRow {
+    << FileRow{
+        path: h.path + "", parent_dir: h.parent_dir + "", name: h.name + "", ext: h.ext + "",
+        kind: h.kind, is_dir: h.is_dir, size: h.size, mtime_ns: h.mtime_ns, mode: h.mode, ino: h.ino,
+        tag_ids: clone_ints(&h.tag_ids), match_starts: clone_ints(&h.match_starts), match_lens: clone_ints(&h.match_lens),
+        score: h.score, content_line: h.content_line, content_snippet: h.content_snippet + ""
+    }
+}
+
+pub fn (a $&FolioApp) reload_view() {
+    tab_cwd := a.cur_tab().cwd + ""
+    tab_mode := a.cur_tab().mode
+    tab_sq := a.cur_tab().search_q + ""
+    tab_sg := a.cur_tab().search_global
+    tab_sort_col := a.cur_tab().sort_col
+    tab_sort_asc := a.cur_tab().sort_asc
+    tab_xuos_sect := a.cur_tab().xuos_sect
+    tab_tags := clone_ints(&a.cur_tab().active_tag_ids)
+    is_xuos := plat.platform_is_xuos()
+    $out := []FileRow{}
+    $elapsed_us := 0
+
+    if tab_sq.len > 0 || tab_tags.len > 0 || tab_mode == TAB_MODE_TAG {
+        scope := core.sel_s(tab_sg || tab_mode == TAB_MODE_TAG || tab_mode == TAB_MODE_ALL || tab_mode == TAB_MODE_RECENT, "", tab_cwd + "")
+        hits := a.engine.search(&tab_sq, &scope, &tab_tags, 500, $&elapsed_us)
+        for i in 0:hits.len { out.push(hit_to_row(&hits[i])) }
+        if tab_sq.len == 0 {
+            sort_rows_inplace($&out, tab_sort_col, tab_sort_asc)
+        }
+    } else if tab_mode == TAB_MODE_RECENT {
+        t0 := time.now()
+        hits := a.engine.recent_entries(200)
+        elapsed_us = core.max_i(1, int((time.now() - t0) / 1000))
+        for i in 0:hits.len { out.push(hit_to_row(&hits[i])) }
+    } else if tab_mode == TAB_MODE_ALL {
+        t0 := time.now()
+        hits := a.engine.search(&"", &"", &[]int{}, 500, $&elapsed_us)
+        elapsed_us = core.max_i(1, int((time.now() - t0) / 1000))
+        for i in 0:hits.len { out.push(hit_to_row(&hits[i])) }
+        sort_rows_inplace($&out, tab_sort_col, tab_sort_asc)
+    } else if is_xuos {
+        // XUOS VFS browsing directly from indexed telemetry
+        $scope := tab_cwd + ""
+        if tab_xuos_sect == 1 { scope = "/bin" }
+        else if tab_xuos_sect == 2 { scope = "/etc" }
+        else if tab_xuos_sect == 3 { scope = "/tmp" }
+        else if tab_xuos_sect == 4 { scope = "/apps" }
+        else if tab_xuos_sect == 5 { scope = "/Volumes/NVMe" }
+        else if tab_xuos_sect == 6 { scope = "/Volumes/SATA" }
+        else if tab_xuos_sect == 7 { scope = "/" }
+        pfx := core.sel_s(scope == "/", "/", scope + "/")
+        for i in 0:a.engine.docs.len {
+            d := &a.engine.docs[i]
+            if d.deleted { -> }
+            $ok := true
+            if tab_xuos_sect == 7 { ok = !core.starts_with(&d.path, "/Volumes/") }
+            else if scope != "/" { ok = d.path != scope + "/" && core.starts_with(&d.path, pfx + "") }
+            if ok {
+                out.push(FileRow{
+                    path: d.path + "", parent_dir: d.parent_dir + "", name: d.name + "", ext: d.ext + "",
+                    kind: d.kind, is_dir: d.is_dir, size: d.size, mtime_ns: d.mtime_ns, mode: d.mode, ino: d.ino,
+                    tag_ids: clone_ints(&d.tag_ids), match_starts: []int{}, match_lens: []int{},
+                    score: 0, content_line: 0, content_snippet: ""
+                })
+            }
+        }
+        sort_rows_inplace($&out, tab_sort_col, tab_sort_asc)
+    } else {
+        metas := plat.fs_list_dir_meta(&tab_cwd, a.cfg.show_hidden)
+        for i in 0:metas.len {
+            m := &metas[i]
+            kd := core.detect_file_kind(&m.name, m.is_dir)
+            // Keep engine warm for newly browsed dirs.
+            if a.engine.find_doc_id(&m.path) < 0 {
+                ent := store.IndexedEntry{
+                    id: 0, root_id: 0, path: m.path + "", parent_dir: m.parent_dir + "",
+                    name: m.name + "", name_lower: core.to_lower_ascii(&m.name), ext: m.ext + "",
+                    kind: kd, is_dir: m.is_dir, size: m.size, mtime_ns: m.mtime_ns,
+                    mode: m.mode, ino: m.ino, gen: 1
+                }
+                _ := a.engine.upsert_entry(&ent)
+            }
+            out.push(FileRow{
+                path: m.path + "", parent_dir: m.parent_dir + "", name: m.name + "", ext: m.ext + "",
+                kind: kd, is_dir: m.is_dir, size: m.size, mtime_ns: m.mtime_ns, mode: m.mode, ino: m.ino,
+                tag_ids: a.engine.entry_tags(&m.path), match_starts: []int{}, match_lens: []int{},
+                score: 0, content_line: 0, content_snippet: ""
+            })
+        }
+        sort_rows_inplace($&out, tab_sort_col, tab_sort_asc)
+    }
+
+    a.rows = out
+    a.last_search_us = elapsed_us
+    nrows := a.rows.len
+    tm := a.cur_tab_mut()
+    if tm.sel_idx >= nrows { tm.sel_idx = core.max_i(0, nrows - 1) }
+    if tm.scroll > tm.sel_idx { tm.scroll = tm.sel_idx }
+    tm_mode := tm.mode
+    tm_cwd := tm.cwd + ""
+    a.refresh_glance()
+    if !is_xuos && a.cfg.watch_enabled && tm_mode == TAB_MODE_DIR {
+        a.indexer.watch_dir(&tm_cwd)
+    }
+    a.needs_full_redraw = true
+}
+
+fn parse_png_dims(data &string, out_w $&int, out_h $&int) bool {
+    if data.len < 24 { << false }
+    if (data[0] & 255) != 0x89 || (data[1] & 255) != 0x50 || (data[2] & 255) != 0x4E || (data[3] & 255) != 0x47 {
+        << false
+    }
+    *out_w = ((data[16] & 255) << 24) | ((data[17] & 255) << 16) | ((data[18] & 255) << 8) | (data[19] & 255)
+    *out_h = ((data[20] & 255) << 24) | ((data[21] & 255) << 16) | ((data[22] & 255) << 8) | (data[23] & 255)
+    << *out_w > 0 && *out_h > 0
+}
+
+fn build_hex_preview(data &string) []string {
+    hex := "0123456789ABCDEF"
+    $lines := []string{}
+    lim := core.min_i(256, data.len)
+    $off := 0
+    while off < lim {
+        $sb := strings.builder()
+        $sh := 12
+        while sh >= 0 {
+            sb.write_byte(hex[(off >> sh) & 15] & 255)
+            sh -= 4
+        }
+        sb.write_str("  ")
+        $asc := ""
+        for k in 0:16 {
+            if off + k < lim {
+                b := (*data)[off + k] & 255
+                sb.write_byte(hex[(b >> 4) & 15] & 255)
+                sb.write_byte(hex[b & 15] & 255)
+                sb.write_byte(32)
+                if b >= 32 && b < 127 { asc.push_byte(b) }
+                else { asc.push_byte(46) }
+            } else {
+                sb.write_str("   ")
+            }
+            if k == 7 { sb.write_byte(32) }
+        }
+        sb.write_str(" ")
+        sb.write_str(asc)
+        lines.push(sb.text())
+        off += 16
+    }
+    << lines
+}
+
+pub fn (a $&FolioApp) refresh_glance() {
+    a.stop_preview_media()
+    t := a.cur_tab()
+    if a.rows.len == 0 || t.sel_idx < 0 || t.sel_idx >= a.rows.len {
+        a.glance = empty_glance()
+        a.preview = empty_preview_data()
+        <<
+    }
+    sidx := t.sel_idx
+    r := &a.rows[sidx]
+    $g := GlanceState{
+        path: r.path + "", name: r.name + "", ext: r.ext + "",
+        kind: r.kind, size: r.size, mtime_ns: r.mtime_ns, mode: r.mode,
+        is_dir: r.is_dir, lines: []string{}, is_hex: false,
+        img_w: 0, img_h: 0, child_count: 0, child_names: []string{}
+    }
+    pv := build_preview_for_item(&r.path, &r.ext, r.kind, r.is_dir, r.size)
+    if r.is_dir {
+        if plat.platform_is_xuos() {
+            pfx := core.sel_s(core.ends_with(&r.path, "/"), r.path + "", r.path + "/")
+            for i in 0:a.engine.docs.len {
+                d := &a.engine.docs[i]
+                if !d.deleted && d.path != r.path && core.starts_with(&d.path, pfx + "") {
+                    g.child_count += 1
+                    if g.child_names.len < 16 { g.child_names.push(d.name + "") }
+                }
+            }
+        } else {
+            ms := plat.fs_list_dir_meta(&r.path, a.cfg.show_hidden)
+            g.child_count = ms.len
+            for i in 0:core.min_i(16, ms.len) {
+                g.child_names.push(ms[i].name + core.sel_s(ms[i].is_dir, "/", ""))
+            }
+        }
+    } else if pv.kind == PREV_TEXT || pv.is_svg {
+        for i in 0:core.min_i(28, pv.lines.len) {
+            $ln := pv.lines[i] + ""
+            if ln.len > 64 { ln = ln[0:64] + "…" }
+            g.lines.push(ln)
+        }
+    } else if pv.kind == PREV_IMAGE && pv.img.width > 0 {
+        g.img_w = pv.img.orig_w
+        g.img_h = pv.img.orig_h
+    } else if pv.kind == PREV_VIDEO && pv.vid_w > 0 {
+        g.img_w = pv.vid_w
+        g.img_h = pv.vid_h
+    } else if pv.kind == PREV_HEX {
+        raw := plat.fs_read_head(&r.path, 256)
+        g.lines = build_hex_preview(&raw)
+        g.is_hex = true
+    }
+    a.preview = pv
+    a.glance = g
+}
+
+pub fn (a $&FolioApp) navigate_to_dir(dir string, push_hist bool) {
+    norm := core.sel_s(dir.len > 0, plat.plat_norm_path(&dir), "/")
+    t := a.cur_tab_mut()
+    t.mode = TAB_MODE_DIR
+    t.cwd = norm + ""
+    t.title = core.sel_s(norm == "/", "/", plat.plat_basename(&norm))
+    t.path_input = norm + ""
+    t.path_editing = false
+    t.search_q = ""
+    t.search_global = false
+    t.active_tag_ids = []int{}
+    t.scroll = 0
+    t.sel_idx = 0
+    t.selected_paths = []string{}
+    if push_hist {
+        if t.hist_idx + 1 < t.history.len {
+            $nh := []string{}
+            for i in 0:(t.hist_idx + 1) { nh.push(t.history[i]) }
+            t.history = nh
+        }
+        if t.history.len == 0 || t.history[t.history.len - 1] != norm {
+            t.history.push(norm + "")
+            t.hist_idx = t.history.len - 1
+        }
+    }
+    a.reload_view()
+}
+
+pub fn (a $&FolioApp) nav_back() {
+    t := a.cur_tab_mut()
+    if t.hist_idx <= 0 { << }
+    t.hist_idx -= 1
+    dst := t.history[t.hist_idx] + ""
+    a.navigate_to_dir(dst, false)
+}
+
+pub fn (a $&FolioApp) nav_forward() {
+    t := a.cur_tab_mut()
+    if t.hist_idx + 1 >= t.history.len { << }
+    t.hist_idx += 1
+    dst := t.history[t.hist_idx] + ""
+    a.navigate_to_dir(dst, false)
+}
+
+pub fn (a $&FolioApp) nav_up() {
+    mode := a.cur_tab().mode
+    cwd := a.cur_tab().cwd + ""
+    if mode != TAB_MODE_DIR {
+        a.navigate_to_dir(cwd, true)
+        <<
+    }
+    par := plat.plat_parent_dir(&cwd)
+    if par.len > 0 && par != cwd {
+        a.navigate_to_dir(par, true)
+    }
+}
+
+pub fn (a $&FolioApp) reveal_and_locate(target_path &string) {
+    par := plat.plat_parent_dir(target_path)
+    if par.len > 0 {
+        a.navigate_to_dir(par, true)
+    }
+    ri := a.find_row_by_path(target_path)
+    if ri >= 0 {
+        lay := compute_layout(a)
+        t := a.cur_tab_mut()
+        t.sel_idx = ri
+        t.selected_paths = [*target_path + ""]
+        if ri < t.scroll { t.scroll = ri }
+        else if ri >= t.scroll + lay.list_vis_rows {
+            t.scroll = core.max_i(0, ri - lay.list_vis_rows + 1)
+        }
+        a.refresh_glance()
+    }
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) open_item(path &string, is_dir bool) {
+    now_ms := int(time.now() / 1000000)
+    if is_dir {
+        a.navigate_to_dir(*path + "", true)
+        <<
+    }
+    a.db.record_open(*path + "", now_ms)
+    a.engine.record_open(path, now_ms)
+    if plat.platform_is_xuos() {
+        a.open_req = *path + ""
+        a.request_exit = true
+        <<
+    }
+    _ := plat.fs_open_system(path)
+    a.set_toast("Opened " + plat.plat_basename(path), now_ms)
+}
+
+pub fn (a $&FolioApp) open_locator() {
+    a.modal = MODAL_LOCATOR
+    a.locator_query = ""
+    a.locator_sel = 0
+    a.locator_scroll = 0
+    a.search_focused = false
+    a.refresh_locator()
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) refresh_locator() {
+    $us := 0
+    if a.locator_query.len == 0 {
+        a.locator_hits = a.engine.recent_entries(40)
+        a.locator_us = 1
+    } else {
+        a.locator_hits = a.engine.search(&a.locator_query, &"", &[]int{}, 60, $&us)
+        a.locator_us = us
+    }
+    a.locator_sel = core.clamp_i(a.locator_sel, 0, core.max_i(0, a.locator_hits.len - 1))
+}
+
+pub fn (a $&FolioApp) add_tab(dir string) {
+    id := a.next_tab_id
+    a.next_tab_id += 1
+    a.tabs.push(new_tab_for_dir(id, dir, a.cfg.view_mode))
+    a.active_tab = a.tabs.len - 1
+    a.reload_view()
+}
+
+pub fn (a $&FolioApp) close_tab(ti int) {
+    if a.tabs.len <= 1 { << }
+    $nt := []TabState{}
+    for i in 0:a.tabs.len {
+        if i != ti {
+            tab_i := &a.tabs[i]
+            $hc := []string{}
+            for hi in 0:tab_i.history.len { hc.push(tab_i.history[hi] + "") }
+            $sp := []string{}
+            for si in 0:tab_i.selected_paths.len { sp.push(tab_i.selected_paths[si] + "") }
+            nt.push(TabState{
+                id: tab_i.id, title: tab_i.title + "", mode: tab_i.mode,
+                cwd: tab_i.cwd + "", xuos_sect: tab_i.xuos_sect,
+                history: hc, hist_idx: tab_i.hist_idx,
+                active_tag_ids: clone_ints(&tab_i.active_tag_ids),
+                search_q: tab_i.search_q + "", search_global: tab_i.search_global,
+                path_editing: tab_i.path_editing, path_input: tab_i.path_input + "",
+                view_mode: tab_i.view_mode, sort_col: tab_i.sort_col, sort_asc: tab_i.sort_asc,
+                scroll: tab_i.scroll, sel_idx: tab_i.sel_idx, selected_paths: sp
+            })
+        }
+    }
+    a.tabs = nt
+    if a.active_tab >= a.tabs.len { a.active_tab = a.tabs.len - 1 }
+    a.reload_view()
+}
+
+pub fn (a $&FolioApp) commit_modal_action() bool {
+    nm := strings.trim_space(&a.modal_input)
+    m := a.modal
+    if m == MODAL_NEW_TAG {
+        if nm.len > 0 {
+            cols := core.tag_palette_colors()
+            col := cols[core.clamp_i(a.modal_color_idx, 0, cols.len - 1)]
+            tid := a.create_new_tag(nm, col)
+            if tid > 0 && a.modal_target.len > 0 {
+                a.toggle_tag_on_selection(tid)
+            }
+        }
+        a.modal = MODAL_NONE
+        a.needs_full_redraw = true
+        << true
+    }
+    if m == MODAL_EDIT_TAG {
+        if nm.len > 0 {
+            cols := core.tag_palette_colors()
+            col := cols[core.clamp_i(a.modal_color_idx, 0, cols.len - 1)]
+            _ := a.update_existing_tag(a.modal_tag_id, nm, col)
+        }
+        a.modal = MODAL_NONE
+        a.needs_full_redraw = true
+        << true
+    }
+    if m == MODAL_ADD_ROOT {
+        if nm.len > 0 && plat.fs_is_dir(&nm) {
+            norm := plat.plat_norm_path(&nm)
+            $exists := false
+            for i in 0:a.cfg.indexed_roots.len {
+                if a.cfg.indexed_roots[i] == norm {
+                    exists = true
+                    <-
+                }
+            }
+            if !exists { a.cfg.indexed_roots.push(norm + "") }
+            _ := plat.platform_save_config(&a.cfg)
+            roots_add := [norm + ""]
+            a.indexer.start_background_scan(&a.db.db_path, &roots_add, &a.cfg.ignore_dirs)
+            a.set_toast("Indexing " + norm, int(time.now() / 1000000))
+        }
+        a.modal = MODAL_NONE
+        a.needs_full_redraw = true
+        << true
+    }
+    if m == MODAL_RENAME {
+        if nm.len == 0 || core.index_of_byte(&nm, 47, 0) >= 0 || core.index_of_byte(&nm, 92, 0) >= 0 {
+            a.modal = MODAL_NONE
+            << false
+        }
+        src := a.modal_target + ""
+        if plat.platform_is_xuos() {
+            a.ren_req = src + "|" + nm
+            a.modal = MODAL_NONE
+            a.request_exit = true
+            << true
+        }
+        par := plat.plat_parent_dir(&src)
+        dst := plat.plat_join_path(&par, &nm)
+        if dst != src && plat.fs_rename(&src, &dst) {
+            a.db.rename_entry_tree(&src, &dst, &nm, &par)
+            _ := a.engine.rename_path(&src, &dst, &nm, &par)
+            a.set_toast("Renamed to " + nm, int(time.now() / 1000000))
+            a.reload_view()
+            ri := a.find_row_by_path(&dst)
+            if ri >= 0 {
+                t := a.cur_tab_mut()
+                t.sel_idx = ri
+                a.refresh_glance()
+            }
+        }
+        a.modal = MODAL_NONE
+        a.needs_full_redraw = true
+        << true
+    }
+    if m == MODAL_NEW_FILE || m == MODAL_NEW_DIR {
+        if nm.len == 0 || core.index_of_byte(&nm, 47, 0) >= 0 {
+            a.modal = MODAL_NONE
+            << false
+        }
+        dst := plat.plat_join_path(&a.cur_tab().cwd, &nm)
+        if plat.platform_is_xuos() {
+            if m == MODAL_NEW_DIR { a.mkdir_req = dst }
+            else { a.new_req = "xu" }
+            a.modal = MODAL_NONE
+            a.request_exit = true
+            << true
+        }
+        $ok := false
+        if m == MODAL_NEW_DIR { ok = plat.fs_mkdir(&dst) }
+        else {
+            empty := ""
+            ok = plat.fs_create_file(&dst, &empty)
+        }
+        if ok {
+            a.ensure_path_indexed(&dst)
+            a.reload_view()
+            ri := a.find_row_by_path(&dst)
+            if ri >= 0 {
+                t := a.cur_tab_mut()
+                t.sel_idx = ri
+                a.refresh_glance()
+            }
+            a.set_toast("Created " + nm, int(time.now() / 1000000))
+        }
+        a.modal = MODAL_NONE
+        a.needs_full_redraw = true
+        << true
+    }
+    if m == MODAL_CONFIRM_DEL {
+        tgt := a.modal_target + ""
+        if plat.platform_is_xuos() {
+            a.del_req = tgt
+            a.modal = MODAL_NONE
+            a.request_exit = true
+            << true
+        }
+        $ok := plat.fs_remove_all(&tgt)
+        if ok {
+            a.db.delete_entry_tree(&tgt)
+            _ := a.engine.remove_path(&tgt)
+            a.set_toast("Deleted " + plat.plat_basename(&tgt), int(time.now() / 1000000))
+            a.reload_view()
+        }
+        a.modal = MODAL_NONE
+        a.needs_full_redraw = true
+        << true
+    }
+    a.modal = MODAL_NONE
+    << false
+}
+
+pub fn (a $&FolioApp) trigger_xuos_cross_vol_move(src &string, target_vol int) bool {
+    if !plat.platform_is_xuos() || !is_xuos_writable_path(src) { << false }
+    cur_v := xuos_vol_tag(src)
+    if cur_v == target_vol || target_vol < 1 || target_vol > 3 { << false }
+    if target_vol == 2 && (a.volumes.len < 2 || !a.volumes[1].active) { << false }
+    if target_vol == 3 && (a.volumes.len < 3 || !a.volumes[2].active) { << false }
+    tag := core.sel_s(target_vol == 1, "@tmp", core.sel_s(target_vol == 2, "@nvme", "@sata"))
+    a.ren_req = (*src) + "|" + tag
+    a.request_exit = true
+    << true
+}
+
+pub fn (a $&FolioApp) poll_background_events() bool {
+    msgs := a.indexer.poll_messages()
+    if msgs.len == 0 { << false }
+    $dirty := false
+    for i in 0:msgs.len {
+        m := &msgs[i]
+        if m.kind == idx.MSG_DONE {
+            a.engine.load_from_db(&a.db)
+            a.reload_view()
+            a.set_toast("Indexed " + str(m.files) + " files (" + str(m.elapsed_ms) + "ms)", int(time.now() / 1000000))
+            dirty = true
+        } else if m.kind == idx.MSG_WATCH_EVENT {
+            if a.cur_tab().mode == TAB_MODE_DIR && a.cur_tab().cwd == m.changed_dir {
+                a.reload_view()
+                dirty = true
+            }
+        } else if m.kind == idx.MSG_PROGRESS {
+            dirty = true
+        }
+    }
+    << dirty
+}
+
+pub fn (a $&FolioApp) apply_xuos_bootstrap_ipc() {
+    for _ in 0:4 {
+        $tag := u64(0)
+        msg := plat.bootstrap_native_recv($&tag)
+        if msg.len == 0 { <- }
+        if tag == u64(0x58455831) && msg == "XEX-BOOT-CAP-OK!" {
+            a.boot_ipc_ok = true
+        } else if tag == u64(0x58415050) {
+            kvs := strings.split(&msg, ";")
+            for i in 0:kvs.len {
+                eq := core.index_of_byte(&kvs[i], 61, 0)
+                if eq > 0 && eq + 1 < kvs[i].len {
+                    k := kvs[i][0:eq]
+                    v := kvs[i][eq + 1 : kvs[i].len]
+                    if k == "theme" {
+                        tn := core.sel_s(v == "light", "paper-light", "obsidian-dark")
+                        a.theme = core.theme_by_name(&tn)
+                        a.cfg.theme_name = tn
+                    } else if k == "sect" {
+                        sv := core.parse_int_def(&v, 0)
+                        t := a.cur_tab_mut()
+                        if sv == 4 { t.xuos_sect = 7 }
+                        else { t.xuos_sect = core.clamp_i(sv, 0, 7) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn (a &FolioApp) send_xuos_exit_reply() {
+    thm := core.sel_s(a.theme.is_dark, "dark", "light")
+    sec := a.cur_tab().xuos_sect
+    out_sect := core.sel_i(sec == 7, 4, core.sel_i(sec == 4, 1, sec))
+    $reply := "theme=" + thm + ";sect=" + str(out_sect)
+    if a.new_req.len > 0 { reply = reply + ";new=" + a.new_req }
+    else if a.mkdir_req.len > 0 { reply = reply + ";mkdir=" + a.mkdir_req }
+    else if a.ren_req.len > 0 { reply = reply + ";ren=" + a.ren_req }
+    else if a.run_req.len > 0 { reply = reply + ";run=" + a.run_req }
+    else if a.del_req.len > 0 { reply = reply + ";del=" + a.del_req }
+    else if a.open_req.len > 0 { reply = reply + ";open=" + a.open_req }
+    if a.clip_req.len > 0 && reply.len + 6 + a.clip_req.len <= 128 {
+        reply = reply + ";clip=" + a.clip_req
+    }
+    if reply.len > 128 { reply = reply[0:128] }
+    _ := plat.bootstrap_native_send(&reply)
+}
+
+pub fn (a &FolioApp) save_session() {
+    $tabs := []string{}
+    for i in 0:a.tabs.len { tabs.push(a.tabs[i].cwd + "") }
+    s := core.FolioSession{
+        tabs: tabs,
+        active_tab: a.active_tab,
+        view_mode: a.cfg.view_mode,
+        show_sidebar: a.cfg.show_sidebar,
+        show_inspector: a.cfg.show_inspector,
+        theme_name: a.theme.name + ""
+    }
+    _ := plat.platform_save_session(&core.serialize_session_xun(&s))
+}
+
+pub fn (a $&FolioApp) cycle_theme() {
+    names := core.builtin_theme_names()
+    $cur_i := 0
+    for i in 0:names.len {
+        if names[i] == a.theme.name {
+            cur_i = i
+            <-
+        }
+    }
+    nxt := names[(cur_i + 1) % names.len]
+    a.theme = core.theme_by_name(&nxt)
+    a.cfg.theme_name = nxt + ""
+    a.sync_win_ctrl_screen()
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) toggle_dark_light() {
+    nxt := core.sel_s(a.theme.is_dark, "paper-light", "obsidian-dark")
+    a.theme = core.theme_by_name(&nxt)
+    a.cfg.theme_name = nxt + ""
+    a.sync_win_ctrl_screen()
+    a.needs_full_redraw = true
+}

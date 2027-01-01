@@ -1,0 +1,287 @@
+@folio/platform
+
+core #folio/core
+#os
+#ui/widgets
+
+pub const PLAT_MACOS = 0
+pub const PLAT_LINUX = 1
+pub const PLAT_WINDOWS = 2
+pub const PLAT_XUOS = 6
+
+pub const WIN_BTN_CLOSE = 0
+pub const WIN_BTN_MIN = 1
+pub const WIN_BTN_MAX = 2
+pub const WIN_BTN_PIN = 3
+pub const WIN_CTRL_MARGIN = 6
+
+pub struct WindowControlPolicy {
+    pub show_min bool
+    pub show_max bool
+    pub show_pin bool
+}
+
+pub struct DirEntryMeta {
+    pub name string
+    pub path string
+    pub parent_dir string
+    pub ext string
+    pub is_dir bool
+    pub is_symlink bool
+    pub size int
+    pub mtime_ns int
+    pub mode int
+    pub ino int
+}
+
+pub struct DirEntryItem {
+    pub name string
+    pub is_dir bool
+    pub size int
+}
+
+pub struct VolumeInfo {
+    pub name string
+    pub path string
+    pub fs_kind string
+    pub total_bytes int
+    pub free_bytes int
+    pub used_inodes int
+    pub max_inodes int
+    pub writable bool
+    pub active bool
+    pub color_rgb int
+}
+
+pub struct FavoriteDir {
+    pub label string
+    pub path string
+    pub icon_cp int
+}
+
+pub struct PlatformCaps {
+    pub os_id int
+    pub os_name string
+    pub is_hosted bool
+    pub is_xuos bool
+    pub has_desktop_window bool
+    pub has_native_fb_ring bool
+    pub has_left_window_controls bool
+    pub has_hidpi bool
+    pub has_clipboard bool
+    pub gpu_backend string
+}
+
+pub fn platform_os_name(os_id int) string {
+    if os_id == PLAT_MACOS { << "macos" }
+    if os_id == PLAT_LINUX { << "linux" }
+    if os_id == PLAT_WINDOWS { << "windows" }
+    if os_id == PLAT_XUOS { << "xuos" }
+    << "unknown"
+}
+
+pub fn platform_is_xuos() bool {
+    << xu_target_os() == PLAT_XUOS
+}
+
+pub fn platform_is_hosted() bool {
+    << xu_target_os() != PLAT_XUOS
+}
+
+pub fn platform_has_left_controls() bool {
+    << true
+}
+
+fn wc_to_widget_policy(p &WindowControlPolicy) widgets.WindowControlPolicy {
+    << widgets.WindowControlPolicy{show_min: p.show_min, show_max: p.show_max, show_pin: p.show_pin}
+}
+
+pub fn win_ctrl_policy_default() WindowControlPolicy {
+    d := widgets.window_control_policy_default()
+    << WindowControlPolicy{show_min: d.show_min, show_max: d.show_max, show_pin: d.show_pin}
+}
+
+fn parse_wc_conf_file(path &string, pol $&WindowControlPolicy) {
+    raw := try_read(*path + "", "")
+    if raw.len == 0 { << }
+    base := wc_to_widget_policy(pol)
+    np := widgets.parse_window_control_policy_text(&raw, &base)
+    pol.show_min = np.show_min
+    pol.show_max = np.show_max
+    pol.show_pin = np.show_pin
+}
+
+fn parse_wc_bool(v &string, fallback bool) bool {
+    low := core.to_lower_ascii(v)
+    if low == "true" || low == "1" || low == "yes" { << true }
+    if low == "false" || low == "0" || low == "no" { << false }
+    << fallback
+}
+
+fn parse_wc_system_xun_file(path &string, pol $&WindowControlPolicy) {
+    raw := try_read(*path + "", "")
+    if raw.len == 0 { << }
+    $pos := 0
+    while pos < raw.len {
+        $eol := pos
+        while eol < raw.len && (raw[eol] & 255) != 10 { eol += 1 }
+        ln_r := raw[pos:eol]
+        pos = eol + 1
+        $s := 0
+        $e := ln_r.len
+        while s < e && ((ln_r[s] & 255) == 32 || (ln_r[s] & 255) == 9) { s += 1 }
+        while e > s && ((ln_r[e - 1] & 255) == 32 || (ln_r[e - 1] & 255) == 9 || (ln_r[e - 1] & 255) == 13) { e -= 1 }
+        if e <= s || (ln_r[s] & 255) == 35 { -> }
+        ln := ln_r[s:e]
+        $sep := -1
+        for i in 0:ln.len {
+            c := ln[i] & 255
+            if c == 58 || c == 61 {
+                sep = i
+                <-
+            }
+        }
+        if sep <= 0 { -> }
+        kr := ln[0:sep]
+        $ke := kr.len
+        while ke > 0 && ((kr[ke - 1] & 255) == 32 || (kr[ke - 1] & 255) == 9) { ke -= 1 }
+        k := core.to_lower_ascii(&kr[0:ke])
+        vr := ln[sep + 1 : ln.len]
+        $vs := 0
+        while vs < vr.len && ((vr[vs] & 255) == 32 || (vr[vs] & 255) == 9) { vs += 1 }
+        $v := vr[vs:vr.len]
+        if core.starts_with(&v, "!b ") { v = v[3:v.len] }
+        if v.len >= 2 && (v[0] & 255) == 34 && (v[v.len - 1] & 255) == 34 { v = v[1 : v.len - 1] }
+        if k == "window_controls_min" || k == "winctrl_min" || k == "min" || k == "show_min" {
+            pol.show_min = parse_wc_bool(&v, pol.show_min)
+        } else if k == "window_controls_max" || k == "winctrl_max" || k == "max" || k == "show_max" {
+            pol.show_max = parse_wc_bool(&v, pol.show_max)
+        } else if k == "window_controls_pin" || k == "winctrl_pin" || k == "pin" || k == "show_pin" {
+            pol.show_pin = parse_wc_bool(&v, pol.show_pin)
+        }
+    }
+}
+
+pub fn platform_win_ctrl_policy() WindowControlPolicy {
+    $pol := win_ctrl_policy_default()
+    os_id := xu_target_os()
+    if os_id == PLAT_XUOS {
+        ep := "/etc/xu/system.xun"
+        parse_wc_system_xun_file(&ep, $&pol)
+        tp := "/tmp/xu/system.xun"
+        parse_wc_system_xun_file(&tp, $&pol)
+        cp := "/tmp/desktop.conf"
+        parse_wc_conf_file(&cp, $&pol)
+    } else {
+        sys_p := platform_system_config_path()
+        parse_wc_system_xun_file(&sys_p, $&pol)
+        $conf := os.getenv("XU_SYSTEM_WIN_CTRL_CONF")
+        if conf.len == 0 {
+            if os_id == PLAT_WINDOWS {
+                ad := os.getenv("APPDATA")
+                if ad.len > 0 { conf = ad + "\\xu\\window_controls.conf" }
+            } else {
+                hm := os.getenv("HOME")
+                if hm.len > 0 { conf = hm + "/.config/xu/window_controls.conf" }
+            }
+        }
+        if conf.len > 0 { parse_wc_conf_file(&conf, $&pol) }
+    }
+    e_min := os.getenv("XU_WIN_CTRL_MIN")
+    e_max := os.getenv("XU_WIN_CTRL_MAX")
+    e_pin := os.getenv("XU_WIN_CTRL_PIN")
+    base := wc_to_widget_policy(&pol)
+    np := widgets.window_control_policy_apply_env(&base, &e_min, &e_max, &e_pin)
+    << WindowControlPolicy{show_min: np.show_min, show_max: np.show_max, show_pin: np.show_pin}
+}
+
+pub fn win_ctrl_slots(p &WindowControlPolicy) []int {
+    wp := wc_to_widget_policy(p)
+    arr := wp.slots()
+    << [arr[0], arr[1], arr[2], arr[3]]
+}
+
+pub fn win_ctrl_slot_enabled(p &WindowControlPolicy, kind int) bool {
+    wp := wc_to_widget_policy(p)
+    << wp.slot_enabled(kind)
+}
+
+pub fn win_ctrl_count(p &WindowControlPolicy) int {
+    $n := 1
+    if p.show_min { n += 1 }
+    if p.show_max { n += 1 }
+    if p.show_pin { n += 1 }
+    << n
+}
+
+pub fn win_ctrl_strip_width(p &WindowControlPolicy) int {
+    _ := p
+    << widgets.window_control_left_inset(core.TITLEBAR_H)
+}
+
+pub fn win_ctrl_cluster_bounds(p &WindowControlPolicy, ox int, oy int, out_x0 $&int, out_y0 $&int, out_x1 $&int, out_y1 $&int) {
+    _ := p
+    m := widgets.window_control_margin(core.TITLEBAR_H)
+    *out_x0 = ox + m
+    *out_y0 = oy + m
+    *out_x1 = ox + m + 31
+    *out_y1 = oy + m + 31
+}
+
+pub fn win_ctrl_nchittest_right(p &WindowControlPolicy) int {
+    _ := p
+    << 42
+}
+
+pub fn win_ctrl_slot_x(p &WindowControlPolicy, kind int) int {
+    _ := p
+    _ := kind
+    << WIN_CTRL_MARGIN
+}
+
+pub fn win_ctrl_hit(p &WindowControlPolicy, mx int, my int, header_h int) int {
+    wp := wc_to_widget_policy(p)
+    m := widgets.window_control_margin(header_h)
+    << widgets.window_control_hit_button(&wp, m, m, mx, my)
+}
+
+pub fn platform_caps() PlatformCaps {
+    os_id := xu_target_os()
+    is_xuos := os_id == PLAT_XUOS
+    << PlatformCaps{
+        os_id: os_id,
+        os_name: platform_os_name(os_id),
+        is_hosted: !is_xuos,
+        is_xuos: is_xuos,
+        has_desktop_window: !is_xuos,
+        has_native_fb_ring: is_xuos,
+        has_left_window_controls: true,
+        has_hidpi: !is_xuos,
+        has_clipboard: !is_xuos,
+        gpu_backend: platform_gpu_status()
+    }
+}
+
+pub fn platform_host_locale_get() string {
+    if xu_target_os() == PLAT_XUOS { << "en-US" }
+    l1 := os.getenv("LC_ALL")
+    if l1.len >= 2 { << core.norm_locale(&l1) }
+    l2 := os.getenv("LC_MESSAGES")
+    if l2.len >= 2 { << core.norm_locale(&l2) }
+    l3 := os.getenv("LANG")
+    if l3.len >= 2 { << core.norm_locale(&l3) }
+    << "en-US"
+}
+
+pub fn platform_host_locale_set(loc &string) bool {
+    _ := loc
+    << false
+}
+
+pub fn platform_initial_cwd() string {
+    if xu_target_os() == PLAT_XUOS { << "/" }
+    << os.getwd() >>> (err) {
+        _ := err
+        << "."
+    }
+}

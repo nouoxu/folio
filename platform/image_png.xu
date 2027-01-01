@@ -1,0 +1,68 @@
+@folio/platform
+
+#image/png
+
+pub struct SponsorImage {
+    pub width int
+    pub height int
+    pub rgba []u8
+}
+
+pub fn sponsor_image_empty() SponsorImage {
+    << SponsorImage{width: 0, height: 0, rgba: []u8{}}
+}
+
+pub fn platform_load_sponsor_qr() SponsorImage {
+    $raw := ""
+    if xu_target_os() == PLAT_XUOS {
+        raw = try_read("/etc/xu/sponsor_qr.png", "")
+    } else {
+        raw = try_read(find_asset_path(&"sponsor_qr.png"), "")
+    }
+    if raw.len < 24 { << sponsor_image_empty() }
+    img := png.decode_rgba8_string(&raw) >>> (err) {
+        _ := err
+        << sponsor_image_empty()
+    }
+    w := img.rect.max.x - img.rect.min.x
+    h := img.rect.max.y - img.rect.min.y
+    need := w * h * 4
+    if w <= 0 || h <= 0 || img.pix.len < need { << sponsor_image_empty() }
+    $pix := []u8{}
+    pix.resize_zero(need)
+    for i in 0:need {
+        pix[i] = img.pix[i]
+    }
+    << SponsorImage{width: w, height: h, rgba: pix}
+}
+
+pub fn platform_load_logo_image() BgImage {
+    $raw := ""
+    $used := ""
+    if xu_target_os() == PLAT_XUOS {
+        used = "/etc/xu/folio_logo.png"
+        raw = try_read(used + "", "")
+    } else {
+        used = find_asset_path(&"logo.png")
+        raw = try_read(used + "", "")
+        if raw.len < 24 {
+            used = "assets/logo.png"
+            raw = try_read(used + "", "")
+        }
+    }
+    if raw.len < 24 { << bg_image_empty() }
+    img := png.decode_rgba8_string(&raw) >>> (err) {
+        _ := err
+        << bg_image_empty()
+    }
+    w := img.rect.max.x - img.rect.min.x
+    h := img.rect.max.y - img.rect.min.y
+    need := w * h * 4
+    if w <= 0 || h <= 0 || img.pix.len < need { << bg_image_empty() }
+    $pix := []u8{}
+    pix.resize_zero(need)
+    for i in 0:need {
+        pix[i] = img.pix[i]
+    }
+    << BgImage{width: w, height: h, rgba: pix, path: used}
+}

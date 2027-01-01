@@ -1,0 +1,603 @@
+@folio/platform
+$xuos
+
+core #folio/core
+#os
+#strings
+
+pub struct HostDesktopWindow {
+    pub active bool
+    pub rgba_valid bool
+    pub pending_text []string
+    pub pending_drops []string
+    pub drop_hovering bool
+}
+
+static $g_fb_w int = core.DEF_WIN_W
+static $g_fb_h int = core.DEF_WIN_H
+
+fn fb_zerocopy_map() u64 { << xuos_ring_fb_map() }
+
+fn fb_zerocopy_present(y0 int, y1 int) bool { << xuos_ring_fb_present(y0, y1) }
+
+pub fn input_native_poll(buf_ptr u64, max_bytes int) int { << xuos_ring_input_poll(buf_ptr, max_bytes) }
+
+pub fn vfs_native_read_vmo(path &string) string { << xuos_vfs_read_vmo(path) }
+
+pub fn fb_native_set_cursor(shape int) bool { << xuos_fb_set_cursor(shape) }
+
+pub fn locale_native_get() string { << xuos_locale_get() }
+
+pub fn locale_native_set(loc &string) bool { << xuos_locale_set(loc) }
+
+pub fn sys_native_telemetry(kind int) string { << xuos_telemetry(kind) }
+
+pub fn sys_native_exec_subapp(cmdline &string) bool { << xuos_exec_subapp(cmdline) }
+
+pub fn sys_native_power_ctrl(op int) bool { << xuos_power_ctrl(op) }
+
+pub fn net_native_tcp_close() bool { << xuos_tcp_close() }
+
+pub fn net_native_tcp_read(max_bytes int, out $&string) int { << xuos_tcp_read(max_bytes, out) }
+
+pub fn net_native_tcp_write(data &string) int { << xuos_tcp_write(data) }
+
+pub fn net_native_tcp_handle() int { << xuos_tcp_handle() }
+
+pub fn bootstrap_native_recv(out_tag $&u64) string { << xuos_bootstrap_recv(out_tag) }
+
+pub fn bootstrap_native_send(msg &string) bool { << xuos_bootstrap_send(msg) }
+
+pub fn set_fb_size(w int, h int) {
+    cw := core.clamp_i(w, 64, 8192)
+    ch := core.clamp_i(h, 64, 8192)
+    unsafe {
+        g_fb_w = cw
+        g_fb_h = ch
+    }
+}
+
+pub fn set_fb_dpr(dpr int) { _ := dpr }
+
+pub fn fb_dpr() int { << 1 }
+
+pub fn fb_w() int { unsafe { << g_fb_w } }
+
+pub fn fb_h() int { unsafe { << g_fb_h } }
+
+pub fn fb_native_query_size(out_w $&int, out_h $&int) bool { << xuos_fb_query_size(out_w, out_h) }
+
+pub fn host_clipboard_get() string { << "" }
+
+pub fn host_clipboard_set(text &string) bool {
+    _ := text
+    << false
+}
+
+pub fn host_desktop_window_empty() HostDesktopWindow {
+    << HostDesktopWindow{active: false, rgba_valid: false, pending_text: []string{}, pending_drops: []string{}, drop_hovering: false}
+}
+
+pub fn host_desktop_pixel_size(h &HostDesktopWindow, out_pw $&int, out_ph $&int) bool {
+    _ := h
+    *out_pw = fb_w()
+    *out_ph = fb_h()
+    << false
+}
+
+pub fn host_desktop_scale(h &HostDesktopWindow) f64 {
+    _ := h
+    << 1.0
+}
+
+pub fn host_desktop_pixel_scale(h &HostDesktopWindow) int {
+    _ := h
+    << 1
+}
+
+pub fn host_desktop_sync_raster(h &HostDesktopWindow, raster $&SwRaster, out_lw $&int, out_lh $&int) bool {
+    _ := h
+    _ := raster
+    *out_lw = fb_w()
+    *out_lh = fb_h()
+    << false
+}
+
+pub fn host_desktop_open(h $&HostDesktopWindow, title &string, w int, h_px int) bool {
+    _ := h
+    _ := title
+    _ := w
+    _ := h_px
+    << false
+}
+
+pub fn host_desktop_window_size(h &HostDesktopWindow, out_w $&int, out_h $&int) bool {
+    _ := h
+    *out_w = fb_w()
+    *out_h = fb_h()
+    << false
+}
+
+pub fn host_desktop_set_title(h $&HostDesktopWindow, title &string) {
+    _ := h
+    _ := title
+}
+
+pub fn host_desktop_minimize(h $&HostDesktopWindow) { _ := h }
+
+pub fn host_desktop_is_maximized(h &HostDesktopWindow) bool {
+    _ := h
+    << false
+}
+
+pub fn host_desktop_toggle_maximize(h $&HostDesktopWindow) bool {
+    _ := h
+    << false
+}
+
+pub fn host_desktop_set_always_on_top(h $&HostDesktopWindow, on bool) bool {
+    _ := h
+    _ := on
+    << false
+}
+
+pub fn host_desktop_set_titlebar_drag(h $&HostDesktopWindow, allow_drag bool) {
+    _ := h
+    _ := allow_drag
+}
+
+pub fn host_desktop_begin_window_drag(h $&HostDesktopWindow) {
+    _ := h
+}
+
+pub fn host_desktop_set_ime_rect(h $&HostDesktopWindow, x int, y int, w int, h_px int) {
+    _ := h
+    _ := x
+    _ := y
+    _ := w
+    _ := h_px
+}
+
+pub fn host_desktop_set_cursor(h $&HostDesktopWindow, shape int) {
+    _ := h
+    _ := fb_native_set_cursor(shape)
+}
+
+pub fn host_desktop_close(h $&HostDesktopWindow) { h.active = false }
+
+pub fn host_desktop_present_rows(h $&HostDesktopWindow, raster $&SwRaster, src_y0 int, src_y1 int) {
+    _ := h
+    _ := raster
+    _ := src_y0
+    _ := src_y1
+}
+
+pub fn host_desktop_present(h $&HostDesktopWindow, raster $&SwRaster) {
+    _ := h
+    _ := raster
+}
+
+pub fn host_desktop_encode_png_bytes(raster $&SwRaster) string {
+    _ := raster
+    << ""
+}
+
+pub fn host_desktop_encode_png_base64(raster $&SwRaster) string {
+    _ := raster
+    << ""
+}
+
+pub fn host_desktop_save_png(raster $&SwRaster, path &string) bool {
+    _ := raster
+    _ := path
+    << false
+}
+
+pub fn host_desktop_poll_events(h $&HostDesktopWindow, req_exit $&bool) string {
+    _ := h
+    _ := req_exit
+    << ""
+}
+
+pub fn platform_gpu_status() string { << "xuos-vmo" }
+
+pub fn platform_sleep_ms(ms int) { xuos_sleep_ms(ms) }
+
+pub fn fs_exists(path &string) bool {
+    if fs_is_dir(path) { << true }
+    sentinel := "__XUOS_NO_FILE__"
+    << try_read(*path + "", sentinel + "") != sentinel
+}
+
+fn xuos_has_telemetry_child(path &string) bool {
+    raw := sys_native_telemetry(1)
+    if raw.len == 0 { << false }
+    $pfx := *path + ""
+    if !core.ends_with(&pfx, "/") { pfx = pfx + "/" }
+    lines := strings.split(&raw, "\n")
+    for i in 0:lines.len {
+        ln := strings.trim_space(&lines[i])
+        if ln.len == 0 { -> }
+        ti := core.index_of_byte(&ln, 9, 0)
+        $fp := ln + ""
+        if ti >= 0 { fp = ln[0:ti] }
+        if core.starts_with(&fp, pfx + "") && fp.len > pfx.len {
+            << true
+        }
+    }
+    << false
+}
+
+fn xuos_stat_ex_safe(path string) os.StatInfo {
+    << os.stat_ex(path) >>> (err) {
+        _ := err
+        << os.StatInfo{size: -1, is_dir: false, mode: 0, mod_time_ns: 0, atime_ns: 0, ino: 0, uid: 0, gid: 0, nlink: 0}
+    }
+}
+
+fn xuos_read_dir_safe(path string) string {
+    << os.read_dir(path) >>> (err) {
+        _ := err
+        << ""
+    }
+}
+
+fn xuos_rename_safe(src string, dst string) int {
+    << os.rename(src, dst) >>> (err) {
+        _ := err
+        << -1
+    }
+}
+
+fn xuos_push_dir_uniq(out $&[]DirEntryItem, name string, is_dir bool, size int) {
+    if name.len == 0 || name == "." || name == ".." { << }
+    for i in 0:out.len {
+        if out[i].name == name {
+            if is_dir && !out[i].is_dir {
+                out[i].is_dir = true
+                out[i].size = 0
+            }
+            <<
+        }
+    }
+    out.push(DirEntryItem{name: name, is_dir: is_dir, size: size})
+}
+
+pub fn fs_is_dir(path &string) bool {
+    if *path == "/" || *path == "/tmp" || *path == "/etc" || *path == "/bin" ||
+       *path == "/apps" || *path == "/Volumes" || *path == "/Volumes/NVMe" || *path == "/Volumes/SATA" {
+        << true
+    }
+    if os.is_dir(*path + "") { << true }
+    << xuos_has_telemetry_child(path)
+}
+
+pub fn fs_stat_size(path &string) int {
+    sentinel := "__XUOS_NO_FILE__"
+    data := try_read(*path + "", sentinel + "")
+    if data == sentinel { << -1 }
+    << data.len
+}
+
+pub fn fs_list_dir(path &string) []DirEntryItem {
+    raw := sys_native_telemetry(1)
+    $out := []DirEntryItem{}
+    $pfx := *path + ""
+    if !core.ends_with(&pfx, "/") { pfx = pfx + "/" }
+    if raw.len > 0 {
+        lines := strings.split(&raw, "\n")
+        for i in 0:lines.len {
+            ln := strings.trim_space(&lines[i])
+            if ln.len == 0 { -> }
+            ti := core.index_of_byte(&ln, 9, 0)
+            $fp := ln + ""
+            $sz := 0
+            if ti >= 0 {
+                fp = ln[0:ti]
+                sz_s := ln[ti + 1 : ln.len]
+                sz = core.parse_int_def(&sz_s, 0)
+            }
+            if core.starts_with(&fp, pfx + "") && fp.len > pfx.len {
+                rest := fp[pfx.len : fp.len]
+                si := core.index_of_byte(&rest, 47, 0)
+                if si < 0 {
+                    xuos_push_dir_uniq($&out, rest, false, sz)
+                } else if si > 0 {
+                    dnm := rest[0:si]
+                    xuos_push_dir_uniq($&out, dnm, true, 0)
+                }
+            }
+        }
+    }
+    raw_rd := xuos_read_dir_safe(*path + "")
+    if raw_rd.len > 0 {
+        rlines := strings.split(&raw_rd, "\n")
+        for ri in 0:rlines.len {
+            nm := strings.trim_space(&rlines[ri])
+            if nm.len == 0 || nm == "." || nm == ".." { -> }
+            if core.ends_with(&nm, "/") {
+                dnm := nm[0 : nm.len - 1]
+                xuos_push_dir_uniq($&out, dnm, true, 0)
+            } else {
+                child := pfx + nm
+                $is_d := false
+                $sz := 0
+                st := xuos_stat_ex_safe(child + "")
+                if st.size >= 0 {
+                    is_d = st.is_dir
+                    if !is_d { sz = st.size }
+                } else {
+                    is_d = xuos_has_telemetry_child(&child)
+                }
+                xuos_push_dir_uniq($&out, nm, is_d, sz)
+            }
+        }
+    }
+    << out
+}
+
+pub fn fs_mkdir(path &string) bool {
+    _ := os.mkdir_all(*path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn fs_remove(path &string) bool {
+    _ := os.remove(*path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn fs_remove_all(path &string) bool {
+    _ := os.remove_all(*path + "") >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+pub fn fs_rename(src &string, dst &string) bool {
+    ok := xuos_rename_safe(*src + "", *dst + "")
+    if ok >= 0 { << true }
+    if fs_is_dir(src) { << false }
+    sentinel := "__XUOS_NO_FILE__"
+    body := try_read(*src + "", sentinel + "")
+    if body == sentinel { << false }
+    if !atomic_write_file(*dst + "", body) { << false }
+    << fs_remove(src)
+}
+
+pub fn exec_external_cmd(
+    prog_path &string,
+    argv &[]string,
+    cwd &string,
+    out_stdout $&string,
+    out_stderr $&string
+) int {
+    _ := cwd
+    *out_stdout = ""
+    *out_stderr = ""
+    $cmdline := *prog_path + ""
+    for i in 0:argv.len {
+        cmdline = cmdline + " " + argv[i]
+    }
+    if !sys_native_exec_subapp(&cmdline) {
+        *out_stderr = "xuos: exec_subapp denied or failed"
+        << -1
+    }
+    out := sys_native_telemetry(2)
+    *out_stdout = out + ""
+    $exit_code := 0
+    lines := strings.split(&out, "\n")
+    for i in 0:lines.len {
+        tr := strings.trim_space(&lines[i])
+        if core.starts_with(&tr, "exit=") {
+            sub := tr[5 : tr.len]
+            exit_code = core.parse_int_def(&sub, 0)
+        }
+    }
+    << exit_code
+}
+
+pub fn fs_stat_meta(path &string, ok $&bool) DirEntryMeta {
+    st := xuos_stat_ex_safe(*path + "")
+    is_d := fs_is_dir(path)
+    sz := core.sel_i(is_d, 0, core.max_i(0, st.size))
+    *ok = is_d || st.size >= 0 || fs_exists(path)
+    nm := plat_basename(path)
+    par := plat_parent_dir(path)
+    << DirEntryMeta{
+        name: nm + "",
+        path: *path + "",
+        parent_dir: par,
+        ext: core.ext_from_name(&nm),
+        is_dir: is_d,
+        is_symlink: false,
+        size: sz,
+        mtime_ns: st.mod_time_ns,
+        mode: st.mode,
+        ino: st.ino
+    }
+}
+
+pub fn fs_list_dir_meta(path &string, include_hidden bool) []DirEntryMeta {
+    _ := include_hidden
+    items := fs_list_dir(path)
+    norm_dir := plat_norm_path(path)
+    $out := []DirEntryMeta{}
+    for i in 0:items.len {
+        nm := items[i].name + ""
+        full := plat_join_path(&norm_dir, &nm)
+        out.push(DirEntryMeta{
+            name: nm + "",
+            path: full,
+            parent_dir: norm_dir + "",
+            ext: core.ext_from_name(&nm),
+            is_dir: items[i].is_dir,
+            is_symlink: false,
+            size: core.sel_i(items[i].is_dir, 0, items[i].size),
+            mtime_ns: 0,
+            mode: 0,
+            ino: 0
+        })
+    }
+    << out
+}
+
+pub fn fs_read_head(path &string, max_bytes int) string {
+    if max_bytes <= 0 { << "" }
+    raw := try_read(*path + "", "")
+    if raw.len > max_bytes { << raw[0:max_bytes] }
+    << raw
+}
+
+pub fn fs_create_file(path &string, body &string) bool {
+    << atomic_write_file(*path + "", *body + "")
+}
+
+pub fn fs_copy_file(src &string, dst &string) bool {
+    sentinel := "__XUOS_NO_FILE__"
+    body := try_read(*src + "", sentinel + "")
+    if body == sentinel { << false }
+    << atomic_write_file(*dst + "", body)
+}
+
+pub fn fs_copy_recursive(src &string, dst &string) bool {
+    if fs_is_dir(src) { << false }
+    << fs_copy_file(src, dst)
+}
+
+pub fn fs_move_safe(src &string, dst &string) bool {
+    << fs_rename(src, dst)
+}
+
+pub fn fs_read_bytes(path &string, max_bytes int) []u8 {
+    $out := []u8{}
+    raw := fs_read_head(path, max_bytes)
+    if raw.len == 0 { << out }
+    out.resize_zero(raw.len)
+    for i in 0:raw.len { out[i] = u8(raw[i] & 255) }
+    << out
+}
+
+pub fn fs_open_system(path &string) bool {
+    _ := path
+    << false
+}
+
+pub fn fs_open_in_terminal(dir &string) bool {
+    _ := dir
+    << false
+}
+
+pub fn fs_list_volumes() []VolumeInfo {
+    $vols := []VolumeInfo{}
+    $entries := []DirEntryMeta{}
+    fs_list_xuos_telemetry($&vols, $&entries)
+    << vols
+}
+
+pub fn fs_list_xuos_telemetry(out_vols $&[]VolumeInfo, out_entries $&[]DirEntryMeta) {
+    out_vols.clear()
+    out_entries.clear()
+    t0 := sys_native_telemetry(0)
+    xtot := core.parse_stat_field(&t0, "total_sectors")
+    xdsec := core.parse_stat_field(&t0, "data_sectors")
+    xfsec := core.parse_stat_field(&t0, "free_sectors")
+    xfls := core.parse_stat_field(&t0, "files")
+    xmaxi := core.parse_stat_field(&t0, "max_inodes")
+    f32_tot := core.parse_stat_field(&t0, "fat32_sectors")
+    f32_fsec := core.parse_stat_field(&t0, "fat32_free_sectors")
+    e2_tot := core.parse_stat_field(&t0, "ext2_sectors")
+    e2_fsec := core.parse_stat_field(&t0, "ext2_free_sectors")
+    e2_ino := core.parse_stat_field(&t0, "ext2_inodes")
+    e2_fino := core.parse_stat_field(&t0, "ext2_free_inodes")
+    $f32_on := f32_tot > 0
+    $e2_on := e2_tot > 0
+
+    raw := sys_native_telemetry(1)
+    if raw.len > 0 {
+        parts := strings.split(&raw, "\n")
+        for i in 0:parts.len {
+            tr := strings.trim_space(&parts[i])
+            if tr.len == 0 { -> }
+            tab := core.index_of_byte(&tr, 9, 0)
+            $fp := tr + ""
+            $sz_i := 0
+            if tab > 0 {
+                fp = tr[0:tab]
+                sz_s := tr[tab + 1 : tr.len]
+                sz_i = core.parse_int_def(&sz_s, 0)
+            }
+            if core.starts_with(&fp, "/Volumes/NVMe/") { f32_on = true }
+            if core.starts_with(&fp, "/Volumes/SATA/") { e2_on = true }
+            is_d := fp.len > 1 && core.ends_with(&fp, "/")
+            clean_p := core.sel_s(is_d, fp[0 : fp.len - 1], fp + "")
+            nm := plat_basename(&clean_p)
+            par := plat_parent_dir(&clean_p)
+            out_entries.push(DirEntryMeta{
+                name: nm + "",
+                path: fp,
+                parent_dir: par,
+                ext: core.sel_s(is_d, "", core.ext_from_name(&nm)),
+                is_dir: is_d,
+                is_symlink: false,
+                size: core.sel_i(is_d, 0, sz_i),
+                mtime_ns: 0,
+                mode: 0,
+                ino: i + 1
+            })
+        }
+    }
+
+    xs := core.sel_i(xtot > 0, xtot, core.sel_i(xdsec > 0, 165 + xdsec, 32768))
+    xf := core.clamp_i(xfsec, 0, xs)
+    xm := core.sel_i(xmaxi > 0, xmaxi, 256)
+    out_vols.push(VolumeInfo{
+        name: "XUFS Root (/)", path: "/", fs_kind: "XUFS v5",
+        total_bytes: xs * 512, free_bytes: xf * 512,
+        used_inodes: xfls, max_inodes: xm,
+        writable: true, active: true, color_rgb: core.XU_BRAND_GLOW
+    })
+    ft := core.sel_i(f32_tot > 0, f32_tot, core.sel_i(f32_on, 4096, 0))
+    ff := core.clamp_i(core.sel_i(f32_fsec > 0, f32_fsec, core.max_i(0, ft - 259)), 0, ft)
+    out_vols.push(VolumeInfo{
+        name: core.sel_s(f32_on, "FAT32 · NVMe", "FAT32 (off)"), path: "/Volumes/NVMe", fs_kind: "FAT32",
+        total_bytes: ft * 512, free_bytes: ff * 512,
+        used_inodes: 0, max_inodes: 0,
+        writable: f32_on, active: f32_on, color_rgb: core.XU_AMBER
+    })
+    et := core.sel_i(e2_tot > 0, e2_tot, core.sel_i(e2_on, 2048, 0))
+    ef := core.clamp_i(core.sel_i(e2_fsec > 0, e2_fsec, core.max_i(0, et - 48)), 0, et)
+    ei := core.sel_i(e2_ino > 0, e2_ino, 128)
+    efi := core.clamp_i(core.sel_i(e2_ino > 0, e2_fino, 116), 0, ei)
+    out_vols.push(VolumeInfo{
+        name: core.sel_s(e2_on, "ext2 · SATA", "ext2 (off)"), path: "/Volumes/SATA", fs_kind: "ext2",
+        total_bytes: et * 512, free_bytes: ef * 512,
+        used_inodes: core.max_i(0, ei - efi), max_inodes: ei,
+        writable: e2_on, active: e2_on, color_rgb: core.XU_SUCCESS
+    })
+}
+
+pub fn try_write_tmp_denied() bool {
+    os.write("/tmp/folio_deny_probe.txt", "denied") >>> (err) {
+        _ := err
+        << true
+    }
+    << false
+}
+
+pub fn platform_load_bg_image(path &string) BgImage {
+    _ := path
+    << bg_image_empty()
+}
+
+pub fn platform_pick_folder(start_dir &string, prompt &string) string {
+    _ := start_dir
+    _ := prompt
+    << ""
+}

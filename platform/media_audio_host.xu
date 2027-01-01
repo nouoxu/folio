@@ -1,0 +1,161 @@
+@folio/platform
+$hosted !wasi
+
+#audio/stream
+
+pub struct AudioPlayer {
+    pub active bool
+    pub playing bool
+    pub paused bool
+    pub sample_rate int
+    pub channels int
+    pub cursor_samples int
+    pub total_samples int
+    pub streams []stream.Stream
+    pub pcm []i16
+}
+
+pub fn audio_player_empty() AudioPlayer {
+    << AudioPlayer{
+        active: false,
+        playing: false,
+        paused: false,
+        sample_rate: 48000,
+        channels: 2,
+        cursor_samples: 0,
+        total_samples: 0,
+        streams: []stream.Stream{},
+        pcm: []i16{}
+    }
+}
+
+pub fn (p $&AudioPlayer) stop() {
+    if p.streams.len > 0 && p.streams[0].is_open() {
+        _ := p.streams[0].clear() >>> (err) {
+            _ := err
+            <<
+        }
+        _ := p.streams[0].pause(true) >>> (err) {
+            _ := err
+            <<
+        }
+        _ := p.streams[0].close() >>> (err) {
+            _ := err
+            <<
+        }
+    }
+    p.streams = []stream.Stream{}
+    p.active = false
+    p.playing = false
+    p.paused = false
+    p.cursor_samples = 0
+}
+
+pub fn (p $&AudioPlayer) load_pcm(sample_rate int, channels int, samples []i16) {
+    p.stop()
+    p.sample_rate = sample_rate
+    p.channels = channels
+    p.total_samples = samples.len
+    p.pcm = samples
+    p.cursor_samples = 0
+}
+
+pub fn (p $&AudioPlayer) start_or_resume() bool {
+    if p.pcm.len == 0 || p.sample_rate <= 0 || p.channels <= 0 { << false }
+    if p.streams.len == 0 || !p.streams[0].is_open() {
+        st := stream.open_playback(stream.Spec{
+            sample_rate: p.sample_rate,
+            channels: p.channels,
+            format: stream.FORMAT_PCM16
+        }) >>> (err) {
+            _ := err
+            << false
+        }
+        p.streams = [st]
+        p.active = true
+    }
+    _ := p.streams[0].pause(false) >>> (err) {
+        _ := err
+        << false
+    }
+    p.playing = true
+    p.paused = false
+    _ := p.pump_chunks()
+    << true
+}
+
+pub fn (p $&AudioPlayer) pause_playback() {
+    if p.streams.len == 0 || !p.streams[0].is_open() { << }
+    _ := p.streams[0].pause(true) >>> (err) {
+        _ := err
+        <<
+    }
+    p.playing = false
+    p.paused = true
+}
+
+pub fn (p $&AudioPlayer) seek_ms(pos_ms int) {
+    if p.sample_rate <= 0 || p.channels <= 0 || p.pcm.len == 0 { << }
+    $cl := pos_ms
+    if cl < 0 { cl = 0 }
+    sample_idx := ((cl * p.sample_rate) / 1000) * p.channels
+    $aligned := sample_idx
+    if p.channels > 1 { aligned = (sample_idx / p.channels) * p.channels }
+    if aligned < 0 { aligned = 0 }
+    if aligned >= p.pcm.len { aligned = p.pcm.len }
+    p.cursor_samples = aligned
+    if p.streams.len > 0 && p.streams[0].is_open() {
+        _ := p.streams[0].clear() >>> (err) {
+            _ := err
+            <<
+        }
+        if p.playing { _ := p.pump_chunks() }
+    }
+}
+
+pub fn (p $&AudioPlayer) position_ms() int {
+    if p.sample_rate <= 0 || p.channels <= 0 { << 0 }
+    frames_cur := p.cursor_samples / p.channels
+    $queued := 0
+    if p.streams.len > 0 && p.streams[0].is_open() {
+        queued = p.streams[0].queued_frames() >>> (err) {
+            _ := err
+            << 0
+        }
+    }
+    $played := frames_cur - queued
+    if played < 0 { played = 0 }
+    << (played * 1000) / p.sample_rate
+}
+
+pub fn (p $&AudioPlayer) pump_chunks() bool {
+    if !p.active || !p.playing || p.streams.len == 0 || !p.streams[0].is_open() || p.channels <= 0 { << false }
+    $queued := p.streams[0].queued_frames() >>> (err) {
+        _ := err
+        << false
+    }
+    target_frames := p.sample_rate / 2
+    if p.cursor_samples < p.pcm.len && queued < target_frames {
+        want_samples := ((target_frames - queued) + (p.sample_rate / 10)) * p.channels
+        $end := p.cursor_samples + want_samples
+        if end > p.pcm.len { end = p.pcm.len }
+        n := end - p.cursor_samples
+        if n > 0 {
+            $chunk := []i16{}
+            chunk.resize_zero(n)
+            for i in 0:n { chunk[i] = p.pcm[p.cursor_samples + i] }
+            _ := p.streams[0].submit_pcm16(&chunk) >>> (err) {
+                _ := err
+                << false
+            }
+            p.cursor_samples = end
+        }
+    }
+    if p.cursor_samples >= p.pcm.len && queued <= 0 {
+        p.playing = false
+        p.paused = false
+        p.cursor_samples = 0
+        << true
+    }
+    << false
+}

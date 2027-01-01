@@ -1,0 +1,506 @@
+@folio/store
+$hosted !wasi
+
+core #folio/core
+plat #folio/platform
+#os
+#time
+
+// FolioIdx v1 search-engine-style persistent cache store.
+// Combines an immutable compact binary segment (.fidx) with pre-built
+// delta-varint trigram inverted indexes and an append-only CRC32 binary WAL (.fwal).
+// Zero SQLite, zero C/FFI dependencies.
+
+pub struct CacheDb {
+    pub db_path string
+    pub seg_path string
+    pub wal_path string
+    pub backend string
+    pub is_memory bool
+    pub mem MemStore
+    pub persisted_tri SegmentTrigramPack
+    pub wal_ops int
+    pub dirty bool
+    pub compact_threshold int
+}
+
+fn derive_wal_path(seg_path &string) string {
+    if core.ends_with(seg_path, ".fidx") {
+        << (*seg_path)[0 : seg_path.len - 5] + ".fwal"
+    }
+    << (*seg_path) + ".fwal"
+}
+
+fn rm_quiet(path &string) {
+    _ := os.remove(*path) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn quarantine_corrupt_segment(seg_path &string) {
+    corrupt := (*seg_path) + ".corrupt"
+    rm_quiet(&corrupt)
+    _ := os.rename(*seg_path + "", corrupt) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+pub fn open_cache_db(db_path string) CacheDb {
+    if db_path.len == 0 || db_path == ":memory:" {
+        << CacheDb{
+            db_path: ":memory:",
+            seg_path: ":memory:",
+            wal_path: "",
+            backend: "fidx-mem",
+            is_memory: true,
+            mem: mem_store_new("", false),
+            persisted_tri: empty_trigram_pack(),
+            wal_ops: 0,
+            dirty: false,
+            compact_threshold: 2048
+        }
+    }
+    wal_path := derive_wal_path(&db_path)
+    $mem := mem_store_new("", false)
+    $tri := empty_trigram_pack()
+    $wal_ops := 0
+
+    raw := plat.try_read(db_path + "", "")
+    if raw.len > 0 {
+        $loaded := MemStore{
+            snap_path: "",
+            persist: false,
+            next_root_id: 1,
+            next_tag_id: 1,
+            next_entry_id: 1,
+            tags_seeded: false,
+            roots: []IndexedRoot{},
+            entries: []IndexedEntry{},
+            dir_mtimes: []DirMtimeRec{},
+            dir_root_ids: []int{},
+            dir_gens: []int{},
+            tags: []TagDef{},
+            file_tags: []FileTagLink{},
+            frecency: []FrecencyRec{}
+        }
+        if decode_segment(&raw, $&loaded, $&tri) {
+            mem.next_root_id = loaded.next_root_id
+            mem.next_tag_id = loaded.next_tag_id
+            mem.next_entry_id = loaded.next_entry_id
+            mem.tags_seeded = loaded.tags_seeded
+            mem.roots = []IndexedRoot{}
+            for ri in 0:loaded.roots.len {
+                lr := &loaded.roots[ri]
+                mem.roots.push(IndexedRoot{id: lr.id, path: lr.path + "", enabled: lr.enabled, last_scan_ms: lr.last_scan_ms, file_count: lr.file_count, watch: lr.watch})
+            }
+            mem.entries = []IndexedEntry{}
+            for ei in 0:loaded.entries.len {
+                le := &loaded.entries[ei]
+                mem.entries.push(IndexedEntry{
+                    id: le.id, root_id: le.root_id, path: le.path + "", parent_dir: le.parent_dir + "",
+                    name: le.name + "", name_lower: le.name_lower + "", ext: le.ext + "",
+                    kind: le.kind, is_dir: le.is_dir, size: le.size, mtime_ns: le.mtime_ns,
+                    mode: le.mode, ino: le.ino, gen: le.gen
+                })
+            }
+            mem.dir_mtimes = []DirMtimeRec{}
+            mem.dir_root_ids = []int{}
+            mem.dir_gens = []int{}
+            for di in 0:loaded.dir_mtimes.len {
+                mem.dir_mtimes.push(DirMtimeRec{dir_path: loaded.dir_mtimes[di].dir_path + "", mtime_ns: loaded.dir_mtimes[di].mtime_ns})
+                mem.dir_root_ids.push(loaded.dir_root_ids[di])
+                mem.dir_gens.push(loaded.dir_gens[di])
+            }
+            mem.tags = []TagDef{}
+            for ti in 0:loaded.tags.len {
+                lt := &loaded.tags[ti]
+                mem.tags.push(TagDef{id: lt.id, name: lt.name + "", color_rgb: lt.color_rgb, sort_order: lt.sort_order, file_count: lt.file_count})
+            }
+            mem.file_tags = []FileTagLink{}
+            for fi in 0:loaded.file_tags.len {
+                lf := &loaded.file_tags[fi]
+                mem.file_tags.push(FileTagLink{path: lf.path + "", tag_id: lf.tag_id, ino: lf.ino, tagged_ms: lf.tagged_ms})
+            }
+            mem.frecency = []FrecencyRec{}
+            for fci in 0:loaded.frecency.len {
+                lfc := &loaded.frecency[fci]
+                mem.frecency.push(FrecencyRec{path: lfc.path + "", open_count: lfc.open_count, last_open_ms: lfc.last_open_ms})
+            }
+            if !mem.tags_seeded {
+                presets := default_tag_presets()
+                for i in 0:presets.len {
+                    _ := mem.create_tag(presets[i].name + "", presets[i].color_rgb)
+                }
+                mem.tags_seeded = true
+            }
+        } else {
+            quarantine_corrupt_segment(&db_path)
+            tri = empty_trigram_pack()
+        }
+    }
+    wal_ops = wal_replay(&wal_path, $&mem)
+    // Any replayed WAL op invalidates the segment's pre-built trigram doc ordering.
+    if wal_ops > 0 {
+        tri = empty_trigram_pack()
+    }
+    << CacheDb{
+        db_path: db_path + "",
+        seg_path: db_path,
+        wal_path: wal_path,
+        backend: "fidx-lsm",
+        is_memory: false,
+        mem: mem,
+        persisted_tri: tri,
+        wal_ops: wal_ops,
+        dirty: wal_ops > 0,
+        compact_threshold: 2048
+    }
+}
+
+pub fn (c &CacheDb) has_persisted_trigrams() bool {
+    << c.persisted_tri.valid && c.wal_ops == 0 && c.persisted_tri.doc_count == c.mem.entries.len
+}
+
+fn clone_persisted_tri(src &PersistedTrigrams) PersistedTrigrams {
+    $ks := []int{}
+    $ps := [][]int{}
+    for i in 0:src.keys.len {
+        ks.push(src.keys[i])
+        $row := []int{}
+        for j in 0:src.postings[i].len { row.push(src.postings[i][j]) }
+        ps.push(row)
+    }
+    << PersistedTrigrams{keys: ks, postings: ps}
+}
+
+pub fn (c $&CacheDb) take_persisted_trigrams() SegmentTrigramPack {
+    if !c.has_persisted_trigrams() {
+        << empty_trigram_pack()
+    }
+    out := SegmentTrigramPack{
+        valid: c.persisted_tri.valid,
+        doc_count: c.persisted_tri.doc_count,
+        name_tri: clone_persisted_tri(&c.persisted_tri.name_tri),
+        path_tri: clone_persisted_tri(&c.persisted_tri.path_tri)
+    }
+    c.persisted_tri = empty_trigram_pack()
+    << out
+}
+
+pub fn (c $&CacheDb) compact_with_trigrams(pack &SegmentTrigramPack) bool {
+    if c.is_memory || c.seg_path.len == 0 { << false }
+    _ := plat.platform_ensure_dir(plat.plat_parent_dir(&c.seg_path))
+    data := encode_segment(&c.mem, pack)
+    ok := plat.atomic_write_file(c.seg_path + "", data)
+    if ok {
+        wal_truncate(&c.wal_path)
+        c.wal_ops = 0
+        c.dirty = false
+    }
+    << ok
+}
+
+pub fn (c $&CacheDb) checkpoint() {
+    if c.is_memory || !c.dirty { << }
+    empty := empty_trigram_pack()
+    _ := c.compact_with_trigrams(&empty)
+}
+
+pub fn (c $&CacheDb) close() {
+    if c.dirty {
+        c.checkpoint()
+    }
+}
+
+fn (c $&CacheDb) append_wal(op int, body &string) {
+    if c.is_memory { << }
+    if wal_append_frame(&c.wal_path, op, body) {
+        c.wal_ops += 1
+        c.dirty = true
+    } else {
+        c.dirty = true
+    }
+}
+
+pub fn (c &CacheDb) list_roots() []IndexedRoot {
+    $out := []IndexedRoot{}
+    for i in 0:c.mem.roots.len {
+        r := &c.mem.roots[i]
+        out.push(IndexedRoot{id: r.id, path: r.path + "", enabled: r.enabled, last_scan_ms: r.last_scan_ms, file_count: r.file_count, watch: r.watch})
+    }
+    << out
+}
+
+pub fn (c $&CacheDb) ensure_root(path string) int {
+    id := c.mem.ensure_root(path + "")
+    $w := bin_writer_new()
+    w.put_str(&path)
+    body := w.bytes()
+    c.append_wal(WAL_ROOT_ENSURE, &body)
+    << id
+}
+
+pub fn (c $&CacheDb) remove_root(root_id int) {
+    c.mem.remove_root(root_id)
+    $w := bin_writer_new()
+    w.put_uvarint(root_id)
+    body := w.bytes()
+    c.append_wal(WAL_ROOT_REMOVE, &body)
+}
+
+pub fn (c $&CacheDb) update_root_scan_meta(root_id int, last_scan_ms int, file_count int) {
+    c.mem.update_root_scan_meta(root_id, last_scan_ms, file_count)
+    $w := bin_writer_new()
+    w.put_uvarint(root_id)
+    w.put_uvarint(last_scan_ms)
+    w.put_uvarint(file_count)
+    body := w.bytes()
+    c.append_wal(WAL_ROOT_META, &body)
+}
+
+pub fn (c &CacheDb) next_scan_gen(root_id int) int {
+    $max_g := 0
+    for i in 0:c.mem.entries.len {
+        if c.mem.entries[i].root_id == root_id && c.mem.entries[i].gen > max_g {
+            max_g = c.mem.entries[i].gen
+        }
+    }
+    << max_g + 1
+}
+
+pub fn (c &CacheDb) load_all_entries() []IndexedEntry {
+    $out := []IndexedEntry{}
+    out.reserve(c.mem.entries.len)
+    for i in 0:c.mem.entries.len {
+        e := &c.mem.entries[i]
+        out.push(IndexedEntry{
+            id: e.id, root_id: e.root_id, path: e.path + "", parent_dir: e.parent_dir + "",
+            name: e.name + "", name_lower: e.name_lower + "", ext: e.ext + "",
+            kind: e.kind, is_dir: e.is_dir, size: e.size, mtime_ns: e.mtime_ns,
+            mode: e.mode, ino: e.ino, gen: e.gen
+        })
+    }
+    << out
+}
+
+pub fn (c &CacheDb) load_dir_mtimes(root_id int) []DirMtimeRec {
+    $out := []DirMtimeRec{}
+    for i in 0:c.mem.dir_mtimes.len {
+        if c.mem.dir_root_ids[i] == root_id {
+            out.push(c.mem.dir_mtimes[i])
+        }
+    }
+    << out
+}
+
+pub fn (c $&CacheDb) upsert_entries_batch(root_id int, gen int, batch &[]IndexedEntry) {
+    if batch.len == 0 { << }
+    $w := bin_writer_new()
+    w.put_uvarint(root_id)
+    w.put_uvarint(gen)
+    w.put_uvarint(batch.len)
+    for i in 0:batch.len {
+        c.mem.upsert_single_entry(&batch[i])
+        encode_entry_body($&w, &batch[i])
+    }
+    body := w.bytes()
+    c.append_wal(WAL_UPSERT_BATCH, &body)
+}
+
+pub fn (c $&CacheDb) upsert_dir_mtimes_batch(root_id int, gen int, dirs &[]DirMtimeRec) {
+    if dirs.len == 0 { << }
+    $w := bin_writer_new()
+    w.put_uvarint(root_id)
+    w.put_uvarint(gen)
+    w.put_uvarint(dirs.len)
+    for i in 0:dirs.len {
+        dm := &dirs[i]
+        $found := false
+        for j in 0:c.mem.dir_mtimes.len {
+            if c.mem.dir_root_ids[j] == root_id && c.mem.dir_mtimes[j].dir_path == dm.dir_path {
+                c.mem.dir_mtimes[j].mtime_ns = dm.mtime_ns
+                c.mem.dir_gens[j] = gen
+                found = true
+                <-
+            }
+        }
+        if !found {
+            c.mem.dir_root_ids.push(root_id)
+            c.mem.dir_mtimes.push(DirMtimeRec{dir_path: dm.dir_path + "", mtime_ns: dm.mtime_ns})
+            c.mem.dir_gens.push(gen)
+        }
+        w.put_str(&dm.dir_path)
+        w.put_uvarint(dm.mtime_ns)
+    }
+    body := w.bytes()
+    c.append_wal(WAL_DIR_MTIMES, &body)
+}
+
+pub fn (c $&CacheDb) mark_dir_entries_gen(root_id int, parent_dir &string, gen int) {
+    mem_mark_dir_gen($&c.mem, root_id, parent_dir, gen)
+    $w := bin_writer_new()
+    w.put_uvarint(root_id)
+    w.put_str(parent_dir)
+    w.put_uvarint(gen)
+    body := w.bytes()
+    c.append_wal(WAL_MARK_DIR_GEN, &body)
+}
+
+pub fn (c $&CacheDb) prune_stale_entries(root_id int, gen int) {
+    c.mem.prune_stale_entries(root_id, gen)
+    $w := bin_writer_new()
+    w.put_uvarint(root_id)
+    w.put_uvarint(gen)
+    body := w.bytes()
+    c.append_wal(WAL_PRUNE_GEN, &body)
+}
+
+pub fn (c $&CacheDb) upsert_single_entry(e &IndexedEntry) {
+    c.mem.upsert_single_entry(e)
+    $w := bin_writer_new()
+    encode_entry_body($&w, e)
+    body := w.bytes()
+    c.append_wal(WAL_UPSERT_ENTRY, &body)
+}
+
+pub fn (c $&CacheDb) delete_entry_tree(path &string) {
+    c.mem.delete_entry_tree(path)
+    $w := bin_writer_new()
+    w.put_str(path)
+    body := w.bytes()
+    c.append_wal(WAL_DELETE_TREE, &body)
+}
+
+pub fn (c $&CacheDb) rename_entry_tree(old_path &string, new_path &string, new_name &string, new_parent &string) {
+    c.mem.rename_entry_tree(old_path, new_path, new_name, new_parent)
+    $w := bin_writer_new()
+    w.put_str(old_path)
+    w.put_str(new_path)
+    w.put_str(new_name)
+    w.put_str(new_parent)
+    body := w.bytes()
+    c.append_wal(WAL_RENAME_TREE, &body)
+}
+
+pub fn (c &CacheDb) list_tags() []TagDef {
+    << c.mem.list_tags()
+}
+
+pub fn (c $&CacheDb) create_tag(name string, color_rgb int) int {
+    id := c.mem.create_tag(name + "", color_rgb)
+    $w := bin_writer_new()
+    w.put_str(&name)
+    w.put_u32_le(color_rgb)
+    body := w.bytes()
+    c.append_wal(WAL_TAG_CREATE, &body)
+    << id
+}
+
+pub fn (c $&CacheDb) update_tag(tag_id int, name string, color_rgb int) bool {
+    ok := c.mem.update_tag(tag_id, name + "", color_rgb)
+    if ok {
+        $w := bin_writer_new()
+        w.put_uvarint(tag_id)
+        w.put_str(&name)
+        w.put_u32_le(color_rgb)
+        body := w.bytes()
+        c.append_wal(WAL_TAG_UPDATE, &body)
+    }
+    << ok
+}
+
+pub fn (c $&CacheDb) delete_tag(tag_id int) bool {
+    ok := c.mem.delete_tag(tag_id)
+    if ok {
+        $w := bin_writer_new()
+        w.put_uvarint(tag_id)
+        body := w.bytes()
+        c.append_wal(WAL_TAG_DELETE, &body)
+    }
+    << ok
+}
+
+pub fn (c $&CacheDb) attach_tag(path string, tag_id int, ino int) bool {
+    ms := int(time.now() / 1000000)
+    ok := c.mem.attach_tag(path + "", tag_id, ino, ms)
+    if ok {
+        $w := bin_writer_new()
+        w.put_str(&path)
+        w.put_uvarint(tag_id)
+        w.put_uvarint(ino)
+        w.put_uvarint(ms)
+        body := w.bytes()
+        c.append_wal(WAL_TAG_ATTACH, &body)
+    }
+    << ok
+}
+
+pub fn (c $&CacheDb) detach_tag(path string, tag_id int) bool {
+    ok := c.mem.detach_tag(path + "", tag_id)
+    if ok {
+        $w := bin_writer_new()
+        w.put_str(&path)
+        w.put_uvarint(tag_id)
+        body := w.bytes()
+        c.append_wal(WAL_TAG_DETACH, &body)
+    }
+    << ok
+}
+
+pub fn (c &CacheDb) load_all_file_tags() []FileTagLink {
+    $out := []FileTagLink{}
+    for i in 0:c.mem.file_tags.len {
+        ft := &c.mem.file_tags[i]
+        out.push(FileTagLink{path: ft.path + "", tag_id: ft.tag_id, ino: ft.ino, tagged_ms: ft.tagged_ms})
+    }
+    << out
+}
+
+pub fn (c $&CacheDb) reconcile_moved_tags(root_id int) {
+    c.mem.reconcile_moved_tags(root_id)
+    $w := bin_writer_new()
+    w.put_uvarint(root_id)
+    body := w.bytes()
+    c.append_wal(WAL_RECONCILE_TAGS, &body)
+}
+
+pub fn (c $&CacheDb) record_open(path string, now_ms int) {
+    c.mem.record_open(path + "", now_ms)
+    $w := bin_writer_new()
+    w.put_str(&path)
+    w.put_uvarint(now_ms)
+    body := w.bytes()
+    c.append_wal(WAL_RECORD_OPEN, &body)
+}
+
+pub fn (c &CacheDb) load_all_frecency() []FrecencyRec {
+    $out := []FrecencyRec{}
+    for i in 0:c.mem.frecency.len {
+        fr := &c.mem.frecency[i]
+        out.push(FrecencyRec{path: fr.path + "", open_count: fr.open_count, last_open_ms: fr.last_open_ms})
+    }
+    << out
+}
+
+pub fn (c &CacheDb) stats() DbStats {
+    $st := c.mem.stats(c.backend + "", c.seg_path + "")
+    if !c.is_memory {
+        seg_sz := core.max_i(0, plat.fs_stat_size(&c.seg_path))
+        wal_sz := core.max_i(0, plat.fs_stat_size(&c.wal_path))
+        st.db_bytes = seg_sz + wal_sz
+        st.wal_mode = true
+    }
+    st.wal_ops = c.wal_ops
+    st.trigram_count = c.persisted_tri.name_tri.keys.len + c.persisted_tri.path_tri.keys.len
+    << st
+}
+
+pub fn (c $&CacheDb) reset_entries_for_xuos(entries &[]IndexedEntry) {
+    c.mem.entries = []IndexedEntry{}
+    for i in 0:entries.len {
+        c.mem.upsert_single_entry(&entries[i])
+    }
+    _ := core.KIND_DIR
+}

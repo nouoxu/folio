@@ -1,0 +1,365 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+rend #folio/render
+#strings
+#ui/widgets
+
+fn tile_seed_bg(raster $&plat.SwRaster, x0 int, y0 int, tw int, th_h int, sc int) []u32 {
+    $sw := core.max_i(1, tw * sc)
+    $sh := core.max_i(1, th_h * sc)
+    $buf := []u32{}
+    buf.resize_zero(sw * sh)
+    base := raster.pix_ptr() as usize
+    if base == usize(0) { << buf }
+    px0 := raster.px_x(x0)
+    py0 := raster.px_y(y0)
+    pw := core.max_i(1, raster.px_x(x0 + tw) - px0)
+    ph := core.max_i(1, raster.px_y(y0 + th_h) - py0)
+    unsafe {
+        for ly in 0:sh {
+            sy := core.clamp_i(py0 + (ly * ph) / sh, 0, raster.height - 1)
+            for lx in 0:sw {
+                sx := core.clamp_i(px0 + (lx * pw) / sw, 0, raster.width - 1)
+                buf[ly * sw + lx] = *((base + usize((sy * raster.width + sx) * 4)) as *raw u32)
+            }
+        }
+    }
+    << buf
+}
+
+fn tile_downsample_into(raster $&plat.SwRaster, buf &[]u32, sw int, sh int, x0 int, y0 int, tw int, th_h int) {
+    base := raster.pix_ptr() as usize
+    if base == usize(0) { << }
+    px0 := raster.px_x(x0)
+    py0 := raster.px_y(y0)
+    pw := core.max_i(1, raster.px_x(x0 + tw) - px0)
+    ph := core.max_i(1, raster.px_y(y0 + th_h) - py0)
+    raster.mark_dirty_rows(py0, py0 + ph)
+    unsafe {
+        for dy in 0:ph {
+            dst_y := py0 + dy
+            if dst_y >= 0 && dst_y < raster.height {
+                sy0 := (dy * sh) / ph
+                $sy1 := ((dy + 1) * sh) / ph
+                if sy1 <= sy0 { sy1 = core.min_i(sh, sy0 + 1) }
+                for dx in 0:pw {
+                    dst_x := px0 + dx
+                    if dst_x >= 0 && dst_x < raster.width {
+                        sx0 := (dx * sw) / pw
+                        $sx1 := ((dx + 1) * sw) / pw
+                        if sx1 <= sx0 { sx1 = core.min_i(sw, sx0 + 1) }
+                        $sr := 0
+                        $sg := 0
+                        $sb := 0
+                        $cnt := 0
+                        $sy := sy0
+                        while sy < sy1 {
+                            $sx := sx0
+                            while sx < sx1 {
+                                p := int(buf[sy * sw + sx])
+                                sr += (p >> 16) & 255
+                                sg += (p >> 8) & 255
+                                sb += p & 255
+                                cnt += 1
+                                sx += 1
+                            }
+                            sy += 1
+                        }
+                        if cnt > 0 {
+                            argb := u32(0xFF000000) | (u32(sr / cnt) << u32(16)) | (u32(sg / cnt) << u32(8)) | u32(sb / cnt)
+                            *((base + usize((dst_y * raster.width + dst_x) * 4)) as *raw u32) = argb
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_exact_2x(raster &plat.SwRaster) bool {
+    sx := raster.eff_scale_x()
+    sy := raster.eff_scale_y()
+    << sx >= 1.99 && sx <= 2.01 && sy >= 1.99 && sy <= 2.01
+}
+
+fn render_window_controls(raster $&plat.SwRaster, fonts $&rend.FontContext, app &FolioApp) {
+    th := &app.theme
+    $x0 := 0
+    $y0 := 0
+    $x1 := 0
+    $y1 := 0
+    plat.win_ctrl_cluster_bounds(&app.win_pol, 0, 0, $&x0, $&y0, $&x1, $&y1)
+    hov := app.hover_x >= x0 && app.hover_x <= x1 && app.hover_y >= y0 && app.hover_y <= y1
+    wp := widgets.WindowControlPolicy{show_min: app.win_pol.show_min, show_max: app.win_pol.show_max, show_pin: app.win_pol.show_pin}
+    raster.mark_dirty_rows(raster.px_y(y0), raster.px_y(y0 + 32))
+    if !hov && app.logo_img.width == 0 {
+        raster.fill_rounded_rect(x0, y0, 32, 32, 8, 0x121215)
+        f_badge := "F"
+        fw := fonts.ui_text_width_styled(15.0, true, &f_badge)
+        _ := fonts.draw_ui_text_cy(raster, x0 + (32 - fw) / 2, y0, 32, 15.0, core.sel_i(app.window_focused, th.accent_rgb, th.muted_rgb), 255, true, &f_badge, x0, y0, x0 + 32, y0 + 32)
+        <<
+    }
+    base := raster.pix_ptr()
+    if (base as usize) == usize(0) { << }
+    if !raster.is_scaled() {
+        widgets.paint_window_controls_argb_ptr(base, raster.width, raster.height, raster.width, 1, x0, y0, th.is_dark, app.window_focused, hov, app.hover_x, app.hover_y, &wp, app.window_pinned, app.window_maximized, &app.logo_img.rgba, app.logo_img.width, app.logo_img.height)
+    } else if is_exact_2x(raster) {
+        widgets.paint_window_controls_argb_ptr(base, raster.width, raster.height, raster.width, 2, x0, y0, th.is_dark, app.window_focused, hov, app.hover_x, app.hover_y, &wp, app.window_pinned, app.window_maximized, &app.logo_img.rgba, app.logo_img.width, app.logo_img.height)
+    } else {
+        sc := core.sel_i(raster.eff_scale() <= 1.5, 2, 3)
+        $tmp := tile_seed_bg(raster, x0, y0, 32, 32, sc)
+        unsafe {
+            tbase := ($&tmp[0]) as *raw u32
+            widgets.paint_window_controls_argb_ptr(tbase, 32 * sc, 32 * sc, 32 * sc, sc, 0, 0, th.is_dark, app.window_focused, hov, app.hover_x - x0, app.hover_y - y0, &wp, app.window_pinned, app.window_maximized, &app.logo_img.rgba, app.logo_img.width, app.logo_img.height)
+        }
+        tile_downsample_into(raster, &tmp, 32 * sc, 32 * sc, x0, y0, 32, 32)
+    }
+}
+
+pub fn draw_button_box(
+    raster $&plat.SwRaster,
+    fonts $&rend.FontContext,
+    th &core.FolioTheme,
+    x int, y int, w int, h int, rad int,
+    label string, active bool, hovered bool, accent bool
+) {
+    bg := core.sel_i(accent, th.accent_rgb, core.sel_i(active, core.blend_rgb(th.accent_rgb, th.surface_bg, 56), core.sel_i(hovered, core.blend_rgb(th.fg_rgb, th.surface_bg, 24), th.surface_bg)))
+    bdr := core.sel_i(accent, th.accent_rgb, core.sel_i(active, th.accent_rgb, th.border_rgb))
+    fg := core.sel_i(accent, core.contrast_fg_for(th.accent_rgb), core.sel_i(active, th.accent_rgb, th.fg_rgb))
+    raster.fill_rounded_rect(x, y, w, h, rad, bg)
+    raster.draw_rounded_border(x, y, w, h, rad, bdr)
+    tw := fonts.ui_text_width_styled(11.5, active || accent, &label)
+    tx := x + core.max_i(4, (w - tw) / 2)
+    _ := fonts.draw_ui_text_cy(raster, tx, y, h, 11.5, fg, 255, active || accent, &label, x + 2, y, x + w - 2, y + h)
+}
+
+pub fn draw_icon_btn(
+    raster $&plat.SwRaster,
+    fonts $&rend.FontContext,
+    th &core.FolioTheme,
+    x int, y int, w int, h int, rad int,
+    cp int, icon_col int, hovered bool, active bool
+) {
+    if active {
+        raster.fill_rounded_rect(x, y, w, h, rad, core.blend_rgb(th.accent_rgb, th.surface_bg, 44))
+    } else if hovered {
+        raster.fill_rounded_rect(x, y, w, h, rad, core.blend_rgb(th.fg_rgb, th.surface_bg, 22))
+    }
+    fonts.draw_icon_centered(raster, x, y, w, h, 13.5, core.sel_i(active, th.accent_rgb, icon_col), core.sel_i(active || hovered, 255, 220), cp, 0)
+}
+
+pub fn sort_col_label(app &FolioApp, col int) string {
+    if col == SORT_SIZE { << tr(app, "folio.sort_size") }
+    if col == SORT_KIND { << tr(app, "folio.sort_kind") }
+    if col == SORT_MTIME { << tr(app, "folio.sort_mtime") }
+    << tr(app, "folio.sort_name")
+}
+
+pub fn format_latency(us int) string {
+    if us <= 0 { << "" }
+    if us < 1000 { << str(us) + " us" }
+    tenths := (us + 50) / 100
+    << str(tenths / 10) + "." + str(tenths % 10) + " ms"
+}
+
+pub fn render_titlebar(app $&FolioApp, lay &FolioLayout, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    ttl := tr(app, "folio.title")
+    w := lay.titlebar.w
+    h := lay.titlebar.h
+    raster.fill_rect(0, 0, w, h, app.theme.elevated_bg)
+    raster.fill_rect(0, h - 1, w, 1, app.theme.border_rgb)
+    render_window_controls(raster, fonts, app)
+    th := &app.theme
+
+    // Folio title (unified top-left morphing Logo lives in the 32x32 control cluster)
+    $cx := lay.ctrl_strip_w + 8
+    _ := fonts.draw_ui_text_cy(raster, cx, 0, h, 13.0, th.fg_rgb, 255, true, &ttl, cx, 0, cx + 80, h)
+    cx += fonts.ui_text_width_styled(13.0, true, &ttl) + 16
+
+    // Minimalist right actions: Inspector, Theme, and About ALWAYS at the very top-right corner!
+    abt_x := w - 38
+    thm_x := abt_x - 34
+    insp_x := thm_x - 34
+
+    // Multi-tab strip between brand and right icons
+    tab_area_x1 := insp_x - 12
+    max_tab_w := 148
+    min_tab_w := 76
+    avail := core.max_i(0, tab_area_x1 - cx - 30)
+    $tw := max_tab_w
+    if app.tabs.len > 0 { tw = core.clamp_i(avail / app.tabs.len, min_tab_w, max_tab_w) }
+    for ti in 0:app.tabs.len {
+        tx := cx + ti * (tw + 4)
+        if tx + tw > tab_area_x1 - 26 { <- }
+        is_act := ti == app.active_tab
+        is_drop_t := (app.drag_active || app.ext_drop_hover) && app.drag_target_kind == DROP_TAB && app.drag_target_idx == ti
+        hov := core.rect_contains(tx, 6, tw, 28, app.hover_x, app.hover_y)
+        if is_drop_t {
+            raster.fill_rounded_rect(tx, 6, tw, 28, 6, core.blend_rgb(th.accent_rgb, th.elevated_bg, 86))
+            raster.draw_rounded_border(tx, 6, tw, 28, 6, th.accent_rgb)
+        } else if is_act {
+            raster.fill_rounded_rect(tx, 6, tw, 28, 6, th.surface_bg)
+            raster.fill_rect(tx + 10, 32, core.max_i(8, tw - 20), 2, th.accent_rgb)
+        } else if hov {
+            raster.fill_rounded_rect(tx, 6, tw, 28, 6, core.blend_rgb(th.fg_rgb, th.elevated_bg, 16))
+        }
+        $tname := app.tabs[ti].title + ""
+        if app.tabs[ti].mode == TAB_MODE_TAG && app.tabs[ti].active_tag_ids.len > 0 {
+            td := app.tag_by_id(app.tabs[ti].active_tag_ids[0])
+            raster.fill_circle(tx + 12, 20, 4, td.color_rgb)
+            tname = "#" + td.name
+            tname = core.utf8_truncate_chars(&tname, 14)
+            _ := fonts.draw_ui_text_cy(raster, tx + 21, 6, 28, 11.5, th.fg_rgb, 255, is_act, &tname, tx + 20, 6, tx + tw - 20, 34)
+        } else {
+            tname = core.utf8_truncate_chars(&tname, 16)
+            _ := fonts.draw_ui_text_cy(raster, tx + 10, 6, 28, 11.5, core.sel_i(is_act || is_drop_t, th.fg_rgb, th.muted_rgb), 255, is_act || is_drop_t, &tname, tx + 8, 6, tx + tw - 20, 34)
+        }
+        if app.tabs.len > 1 {
+            fonts.draw_icon_centered(raster, tx + tw - 20, 10, 18, 20, 9.5, th.muted_rgb, 200, rend.XI_CLOSE, 0)
+        }
+    }
+    plus_x := cx + app.tabs.len * (tw + 4)
+    if plus_x + 24 <= tab_area_x1 {
+        phov := core.rect_contains(plus_x, 8, 24, 24, app.hover_x, app.hover_y)
+        if phov {
+            raster.fill_rounded_rect(plus_x, 8, 24, 24, 6, core.blend_rgb(th.fg_rgb, th.elevated_bg, 22))
+        }
+        plus_s := "+"
+        _ := fonts.draw_ui_text_cy(raster, plus_x + 7, 8, 24, 14.0, th.muted_rgb, 230, false, &plus_s, plus_x, 8, plus_x + 24, 32)
+    }
+
+    draw_icon_btn(raster, fonts, th, insp_x, 7, 28, 26, 6, rend.XI_EYE, core.sel_i(app.cfg.show_inspector, th.accent_rgb, th.muted_rgb), core.rect_contains(insp_x, 7, 28, 26, app.hover_x, app.hover_y), app.cfg.show_inspector)
+    draw_icon_btn(raster, fonts, th, thm_x, 7, 28, 26, 6, core.sel_i(th.is_dark, rend.XI_THEME_DARK, rend.XI_THEME_LIGHT), th.muted_rgb, core.rect_contains(thm_x, 7, 28, 26, app.hover_x, app.hover_y), false)
+    draw_icon_btn(raster, fonts, th, abt_x, 7, 28, 26, 6, rend.XI_INFO, core.sel_i(app.modal == MODAL_ABOUT || app.modal == MODAL_SPONSOR, th.accent_rgb, th.muted_rgb), core.rect_contains(abt_x, 7, 28, 26, app.hover_x, app.hover_y), app.modal == MODAL_ABOUT || app.modal == MODAL_SPONSOR)
+}
+
+pub fn render_toolbar(app $&FolioApp, lay &FolioLayout, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    segs := compute_breadcrumb_segs(app, lay, fonts)
+    app.bc_segs = segs
+    tags_lbl := tr(app, "folio.tags")
+    rec_lbl := tr(app, "folio.recent")
+    all_lbl := tr(app, "folio.sect.all")
+    th := &app.theme
+    t := app.cur_tab()
+    y := lay.toolbar.y
+    h := lay.toolbar.h
+    w := lay.toolbar.w
+
+    raster.fill_rect(0, y, w, h, th.surface_bg)
+    raster.fill_rect(0, y + h - 1, w, 1, th.border_rgb)
+
+    // Left 3 minimalist borderless nav buttons
+    can_back := t.hist_idx > 0
+    can_fwd := t.hist_idx + 1 < t.history.len
+    draw_icon_btn(raster, fonts, th, 12, y + 7, 26, 26, 6, rend.XI_BACK, core.sel_i(can_back, th.fg_rgb, core.blend_rgb(th.muted_rgb, th.surface_bg, 120)), core.rect_contains(12, y + 7, 26, 26, app.hover_x, app.hover_y), false)
+    draw_icon_btn(raster, fonts, th, 42, y + 7, 26, 26, 6, rend.XI_FWD, core.sel_i(can_fwd, th.fg_rgb, core.blend_rgb(th.muted_rgb, th.surface_bg, 120)), core.rect_contains(42, y + 7, 26, 26, app.hover_x, app.hover_y), false)
+    draw_icon_btn(raster, fonts, th, 72, y + 7, 26, 26, 6, rend.XI_UP, th.fg_rgb, core.rect_contains(72, y + 7, 26, 26, app.hover_x, app.hover_y), false)
+
+    // Path / Breadcrumb bar (soft fill; border only while editing)
+    pb := &lay.path_bar
+    raster.fill_rounded_rect(pb.x, pb.y, pb.w, pb.h, 6, core.blend_rgb(th.canvas_bg, th.surface_bg, 180))
+    if t.path_editing {
+        raster.draw_rounded_border(pb.x, pb.y, pb.w, pb.h, 6, th.accent_rgb)
+    }
+    if t.path_editing {
+        pt := t.path_input + "_"
+        _ := fonts.draw_mono_text_cy(raster, pb.x + 10, pb.y, pb.h, 11.8, th.fg_rgb, 255, false, &pt, pb.x + 6, pb.y, pb.x + pb.w - 6, pb.y + pb.h)
+    } else if t.mode == TAB_MODE_TAG {
+        $lbl := tags_lbl + ": "
+        for i in 0:t.active_tag_ids.len {
+            if i > 0 { lbl = lbl + " & " }
+            td := app.tag_by_id(t.active_tag_ids[i])
+            lbl = lbl + "#" + td.name
+        }
+        _ := fonts.draw_ui_text_cy(raster, pb.x + 10, pb.y, pb.h, 11.8, th.accent_rgb, 255, true, &lbl, pb.x + 6, pb.y, pb.x + pb.w - 6, pb.y + pb.h)
+    } else if t.mode == TAB_MODE_RECENT {
+        lbl := rec_lbl + " (" + str(app.rows.len) + ")"
+        _ := fonts.draw_ui_text_cy(raster, pb.x + 10, pb.y, pb.h, 11.8, th.fg_rgb, 255, true, &lbl, pb.x + 6, pb.y, pb.x + pb.w - 6, pb.y + pb.h)
+    } else if t.mode == TAB_MODE_ALL {
+        lbl := all_lbl + " (" + str(app.engine.active_count) + ")"
+        _ := fonts.draw_ui_text_cy(raster, pb.x + 10, pb.y, pb.h, 11.8, th.fg_rgb, 255, true, &lbl, pb.x + 6, pb.y, pb.x + pb.w - 6, pb.y + pb.h)
+    } else {
+        // Clickable & droppable Breadcrumb segments (trimmed from left if long)
+        for si in 0:app.bc_segs.len {
+            seg := &app.bc_segs[si]
+            is_last := si == app.bc_segs.len - 1
+            is_drop_bc := (app.drag_active || app.ext_drop_hover) && app.drag_target_kind == DROP_BREADCRUMB && app.drag_target_idx == si
+            shov_bc := !is_last && core.rect_contains(seg.x, pb.y + 3, seg.w, pb.h - 6, app.hover_x, app.hover_y)
+            if is_drop_bc {
+                raster.fill_rounded_rect(seg.x, pb.y + 3, seg.w, pb.h - 6, 5, core.blend_rgb(th.accent_rgb, th.canvas_bg, 80))
+                raster.draw_rounded_border(seg.x, pb.y + 3, seg.w, pb.h - 6, 5, th.accent_rgb)
+            } else if shov_bc {
+                raster.fill_rounded_rect(seg.x, pb.y + 3, seg.w, pb.h - 6, 5, core.blend_rgb(th.fg_rgb, th.canvas_bg, 22))
+            }
+            col := core.sel_i(is_last || is_drop_bc, th.fg_rgb, th.muted_rgb)
+            _ := fonts.draw_ui_text_cy(raster, seg.x + 3, pb.y, pb.h, 11.6, col, 255, is_last || is_drop_bc, &seg.label, seg.x, pb.y, pb.x + pb.w - 6, pb.y + pb.h)
+            if si > 0 && !is_last && seg.x + seg.w + 8 < pb.x + pb.w {
+                sep := "/"
+                _ := fonts.draw_ui_text_cy(raster, seg.x + seg.w + 1, pb.y, pb.h, 11.2, th.muted_rgb, 150, false, &sep, pb.x, pb.y, pb.x + pb.w - 6, pb.y + pb.h)
+            }
+        }
+    }
+
+    // Sleek Search Capsule (borderless subtle fill; accent border only when focused)
+    sb := &lay.search_box
+    raster.fill_rounded_rect(sb.x, sb.y, sb.w, sb.h, 6, core.blend_rgb(th.canvas_bg, th.surface_bg, 180))
+    if app.search_focused {
+        raster.draw_rounded_border(sb.x, sb.y, sb.w, sb.h, 6, th.accent_rgb)
+    }
+    fonts.draw_icon_centered(raster, sb.x + 3, sb.y, 22, sb.h, 12.0, core.sel_i(app.search_focused, th.accent_rgb, th.muted_rgb), 220, rend.XI_FIND, 0)
+    $stxt := core.sel_s(app.loc == "zh-CN", "搜索或 #标签...", "Search or #tag...")
+    $scol := th.muted_rgb
+    if app.search_focused || t.search_q.len > 0 {
+        stxt = t.search_q + core.sel_s(app.search_focused, "_", "")
+        scol = th.fg_rgb
+    }
+    clip_rx := core.sel_i(t.search_q.len > 0, sb.x + sb.w - 24, sb.x + sb.w - 8)
+    _ := fonts.draw_ui_text_cy(raster, sb.x + 26, sb.y, sb.h, 11.4, scol, 240, false, &stxt, sb.x + 24, sb.y, clip_rx, sb.y + sb.h)
+    if t.search_q.len > 0 {
+        fonts.draw_icon_centered(raster, sb.x + sb.w - 22, sb.y, 18, sb.h, 10.5, th.muted_rgb, 230, rend.XI_CLOSE, 0)
+    }
+
+    // Inline scope pill ONLY when searching or global scope active
+    sc := &lay.scope_btn
+    if sc.w > 0 {
+        sc_lbl := core.sel_s(t.search_global, core.sel_s(app.loc == "zh-CN", "全局", "All"), core.sel_s(app.loc == "zh-CN", "当前", "Dir"))
+        draw_button_box(raster, fonts, th, sc.x, sc.y, sc.w, sc.h, 6, sc_lbl, t.search_global, core.rect_contains(sc.x, sc.y, sc.w, sc.h, app.hover_x, app.hover_y), false)
+    }
+
+    // Right 4 minimalist ghost toolbar buttons: List | Grid | New Folder | New Tag
+    $rx := w - 126
+    draw_icon_btn(raster, fonts, th, rx, y + 7, 26, 26, 6, rend.XI_LIST, core.sel_i(t.view_mode == core.VIEW_LIST, th.accent_rgb, th.muted_rgb), core.rect_contains(rx, y + 7, 26, 26, app.hover_x, app.hover_y), t.view_mode == core.VIEW_LIST)
+    rx += 29
+    draw_icon_btn(raster, fonts, th, rx, y + 7, 26, 26, 6, rend.XI_GRID, core.sel_i(t.view_mode == core.VIEW_GRID, th.accent_rgb, th.muted_rgb), core.rect_contains(rx, y + 7, 26, 26, app.hover_x, app.hover_y), t.view_mode == core.VIEW_GRID)
+    rx += 32
+    draw_icon_btn(raster, fonts, th, rx, y + 7, 26, 26, 6, rend.XI_FOLDER_PLUS, th.muted_rgb, core.rect_contains(rx, y + 7, 26, 26, app.hover_x, app.hover_y), false)
+    rx += 29
+    draw_icon_btn(raster, fonts, th, rx, y + 7, 26, 26, 6, rend.XI_TAG, th.muted_rgb, core.rect_contains(rx, y + 7, 26, 26, app.hover_x, app.hover_y), false)
+}
+
+pub fn render_statusbar(app &FolioApp, lay &FolioLayout, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    th := &app.theme
+    y := lay.statusbar.y
+    h := lay.statusbar.h
+    w := lay.statusbar.w
+    raster.fill_rect(0, y, w, h, th.elevated_bg)
+    raster.fill_rect(0, y, w, 1, th.border_rgb)
+
+    $left_s := str(app.rows.len) + core.sel_s(app.loc == "zh-CN", " 项", " items")
+    if app.toast_msg.len > 0 {
+        left_s = app.toast_msg + ""
+    } else if app.indexer.scanning {
+        left_s = tr(app, "folio.indexing")
+    } else if app.cur_tab().search_q.len > 0 && app.last_search_us > 0 {
+        left_s = str(app.rows.len) + " hits · " + format_latency(app.last_search_us)
+    } else if app.cur_tab().selected_paths.len > 1 {
+        left_s = str(app.cur_tab().selected_paths.len) + core.sel_s(app.loc == "zh-CN", " 已选", " selected") + "  ·  " + left_s
+    }
+    _ := fonts.draw_ui_text_cy(raster, 14, y, h, 10.6, core.sel_i(app.toast_msg.len > 0, th.accent_rgb, th.muted_rgb), 235, false, &left_s, 12, y, w - 220, y + h)
+
+    hint_s := core.sel_s(app.loc == "zh-CN", "⌘K 定位 · Space 预览", "⌘K Locate · Space Preview")
+    rw := fonts.ui_text_width_styled(10.4, false, &hint_s)
+    _ := fonts.draw_ui_text_cy(raster, w - rw - 14, y, h, 10.4, th.muted_rgb, 180, false, &hint_s, w - 220, y, w - 10, y + h)
+}

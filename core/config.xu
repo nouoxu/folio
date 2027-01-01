@@ -1,0 +1,119 @@
+@folio/core
+
+#strings
+
+pub const VIEW_LIST = 0
+pub const VIEW_GRID = 1
+
+pub struct FolioConfig {
+    pub theme_name string
+    pub font_size int
+    pub view_mode int
+    pub show_hidden bool
+    pub show_sidebar bool
+    pub show_inspector bool
+    pub locale string
+    pub watch_enabled bool
+    pub max_content_scan_bytes int
+    pub ignore_dirs []string
+    pub indexed_roots []string
+}
+
+pub fn default_ignore_dirs() []string {
+    << [".git", "node_modules", "target", ".venv", "__pycache__", ".cache", ".Trash"]
+}
+
+pub fn config_default() FolioConfig {
+    << FolioConfig{
+        theme_name: "obsidian-dark",
+        font_size: 13,
+        view_mode: VIEW_LIST,
+        show_hidden: false,
+        show_sidebar: true,
+        show_inspector: true,
+        locale: "",
+        watch_enabled: true,
+        max_content_scan_bytes: 2097152,
+        ignore_dirs: default_ignore_dirs(),
+        indexed_roots: []string{}
+    }
+}
+
+pub fn parse_config_xun(raw &string) FolioConfig {
+    $cfg := config_default()
+    if raw.len == 0 { << cfg }
+    lines := strings.split(raw, "\n")
+    for i in 0:lines.len {
+        $k := ""
+        $v := ""
+        if !split_kv_line(&lines[i], $&k, $&v) { -> }
+        vl := to_lower_ascii(&v)
+        if k == "theme" || k == "theme_name" { cfg.theme_name = vl }
+        else if k == "font_size" { cfg.font_size = clamp_i(parse_int_def(&v, 13), 10, 24) }
+        else if k == "view_mode" { cfg.view_mode = sel_i(vl == "grid", VIEW_GRID, VIEW_LIST) }
+        else if k == "show_hidden" { cfg.show_hidden = parse_bool_val(&vl, false) }
+        else if k == "show_sidebar" { cfg.show_sidebar = parse_bool_val(&vl, true) }
+        else if k == "show_inspector" { cfg.show_inspector = parse_bool_val(&vl, true) }
+        else if k == "locale" { cfg.locale = v }
+        else if k == "watch_enabled" { cfg.watch_enabled = parse_bool_val(&vl, true) }
+        else if k == "max_content_scan_bytes" {
+            cfg.max_content_scan_bytes = clamp_i(parse_int_def(&v, 2097152), 4096, 33554432)
+        } else if k == "ignore_dirs" {
+            arr := split_csv_trim(&v)
+            if arr.len > 0 {
+                $ig := []string{}
+                for ai in 0:arr.len { ig.push(arr[ai] + "") }
+                cfg.ignore_dirs = ig
+            }
+        } else if k == "indexed_roots" {
+            cfg.indexed_roots = split_csv_trim(&v)
+        }
+    }
+    << cfg
+}
+
+pub fn apply_system_config_xun(cfg $&FolioConfig, raw &string) {
+    if raw.len == 0 { << }
+    lines := strings.split(raw, "\n")
+    for i in 0:lines.len {
+        $k := ""
+        $v := ""
+        if !split_kv_line(&lines[i], $&k, $&v) { -> }
+        vl := to_lower_ascii(&v)
+        if k == "theme" {
+            if vl == "light" { cfg.theme_name = "light" }
+            else if vl == "dark" { cfg.theme_name = "obsidian-dark" }
+        } else if k == "locale" && v.len >= 2 {
+            cfg.locale = v
+        } else if k == "font_size" {
+            cfg.font_size = clamp_i(parse_int_def(&v, cfg.font_size), 10, 24)
+        }
+    }
+}
+
+pub fn serialize_config_xun(cfg &FolioConfig) string {
+    $sb := strings.builder()
+    sb.write_str("# Folio (归藏) User Configuration\n")
+    sb.write_str("theme = \"" + cfg.theme_name + "\"\n")
+    sb.write_str("font_size = " + str(cfg.font_size) + "\n")
+    sb.write_str("view_mode = \"" + sel_s(cfg.view_mode == VIEW_GRID, "grid", "list") + "\"\n")
+    sb.write_str("show_hidden = " + sel_s(cfg.show_hidden, "true", "false") + "\n")
+    sb.write_str("show_sidebar = " + sel_s(cfg.show_sidebar, "true", "false") + "\n")
+    sb.write_str("show_inspector = " + sel_s(cfg.show_inspector, "true", "false") + "\n")
+    sb.write_str("locale = \"" + cfg.locale + "\"\n")
+    sb.write_str("watch_enabled = " + sel_s(cfg.watch_enabled, "true", "false") + "\n")
+    sb.write_str("max_content_scan_bytes = " + str(cfg.max_content_scan_bytes) + "\n")
+    $ig := ""
+    for i in 0:cfg.ignore_dirs.len {
+        if i > 0 { ig = ig + "," }
+        ig = ig + cfg.ignore_dirs[i]
+    }
+    sb.write_str("ignore_dirs = \"" + ig + "\"\n")
+    $rt := ""
+    for i in 0:cfg.indexed_roots.len {
+        if i > 0 { rt = rt + "," }
+        rt = rt + cfg.indexed_roots[i]
+    }
+    sb.write_str("indexed_roots = \"" + rt + "\"\n")
+    << sb.text()
+}

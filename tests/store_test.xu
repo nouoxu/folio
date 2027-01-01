@@ -1,0 +1,158 @@
+@main
+
+core #folio/core
+store #folio/store
+idx #folio/index
+#os
+
+fn assert_eq_i(got int, want int, msg string) {
+    if got != want {
+        eprintln("FAIL: " + msg + " (got " + str(got) + ", want " + str(want) + ")")
+        <<< 1
+    }
+}
+
+fn assert_eq_s(got string, want string, msg string) {
+    if got != want {
+        eprintln("FAIL: " + msg + " (got '" + got + "', want '" + want + "')")
+        <<< 1
+    }
+}
+
+fn assert_true(cond bool, msg string) {
+    if !cond {
+        eprintln("FAIL: " + msg)
+        <<< 1
+    }
+}
+
+fn rm_quiet(path &string) {
+    _ := os.remove(*path) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn read_quiet(path &string) string {
+    << os.read(*path) >>> (err) {
+        _ := err
+        << ""
+    }
+}
+
+fn write_quiet(path &string, data &string) {
+    _ := os.write(*path, *data) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn stat_exists(path &string) bool {
+    _ := os.stat(*path) >>> (err) {
+        _ := err
+        << false
+    }
+    << true
+}
+
+fn copy_str(s &string) string {
+    << *s + ""
+}
+
+fn main() int {
+    base := "/tmp/folio_store_test.fidx"
+    wal := "/tmp/folio_store_test.fwal"
+    corrupt := copy_str(&base) + ".corrupt"
+    rm_quiet(&base)
+    rm_quiet(&wal)
+    rm_quiet(&corrupt)
+
+    // 1. Create entries, tags, WAL ops, then compact with pre-built trigrams.
+    $db := store.open_cache_db(copy_str(&base))
+    rid := db.ensure_root("/work")
+    e1 := store.IndexedEntry{
+        id: 0, root_id: rid, path: "/work/alpha.xu", parent_dir: "/work",
+        name: "alpha.xu", name_lower: "alpha.xu", ext: "xu", kind: core.KIND_CODE,
+        is_dir: false, size: 1200, mtime_ns: 1000, mode: 420, ino: 101, gen: 1
+    }
+    e2 := store.IndexedEntry{
+        id: 0, root_id: rid, path: "/work/归藏笔记.md", parent_dir: "/work",
+        name: "归藏笔记.md", name_lower: "归藏笔记.md", ext: "md", kind: core.KIND_DOC,
+        is_dir: false, size: 4096, mtime_ns: 2000, mode: 420, ino: 102, gen: 1
+    }
+    db.upsert_single_entry(&e1)
+    db.upsert_single_entry(&e2)
+    t_hot := db.create_tag("hot", 0xEF4444)
+    t_doc := db.create_tag("doc", 0x38BDF8)
+    assert_true(db.attach_tag("/work/alpha.xu", t_hot, 101), "attach hot")
+    assert_true(db.attach_tag("/work/alpha.xu", t_doc, 101), "attach doc")
+    assert_true(db.attach_tag("/work/归藏笔记.md", t_doc, 102), "attach doc cjk")
+
+    // Verify incremental WAL persisted before compaction!
+    db.record_open("/work/alpha.xu", 5000)
+    assert_true(db.wal_ops >= 6, "wal ops recorded")
+
+    // Compact with pre-built trigrams
+    $eng := idx.search_engine_new(64)
+    eng.load_from_db(&db)
+    pack := eng.export_trigram_pack()
+    assert_true(db.compact_with_trigrams(&pack), "compact_with_trigrams")
+    assert_eq_i(db.wal_ops, 0, "wal reset after compact")
+    db.close()
+
+    // 2. Reopen & verify zero-rebuild trigram hydration + stats
+    $db2 := store.open_cache_db(copy_str(&base))
+    assert_true(db2.has_persisted_trigrams(), "persisted trigrams valid after reopen")
+    st := db2.stats()
+    assert_eq_s(st.backend, "fidx-lsm", "backend name")
+    assert_eq_i(st.total_entries, 2, "reloaded entry count")
+    assert_true(st.trigram_count > 0, "persisted trigram count > 0")
+
+    $eng2 := idx.search_engine_new(64)
+    eng2.load_from_db_fast($&db2)
+    $us := 0
+    hits_and := eng2.search(&"tag:hot tag:doc", &"", &[]int{}, 10, $&us)
+    assert_eq_i(hits_and.len, 1, "multi-tag AND filter")
+    assert_eq_s(hits_and[0].name, "alpha.xu", "multi-tag hit name")
+
+    // 3. Rename survival + inode reconciliation via WAL
+    db2.rename_entry_tree(&"/work/alpha.xu", &"/work/beta.xu", &"beta.xu", &"/work")
+    db2.close()
+
+    $db3 := store.open_cache_db(copy_str(&base))
+    // Append a corrupt tail frame to .fwal and verify replay stops cleanly
+    bad_wal := read_quiet(&wal) + "BADTAIL"
+    write_quiet(&wal, &bad_wal)
+    db3.close()
+
+    $db4 := store.open_cache_db(copy_str(&base))
+    $found_beta := false
+    ents := db4.load_all_entries()
+    for i in 0:ents.len {
+        if ents[i].path == "/work/beta.xu" { found_beta = true }
+    }
+    assert_true(found_beta, "rename survived WAL + corrupt tail")
+    links := db4.load_all_file_tags()
+    $kept_hot := false
+    for i in 0:links.len {
+        if links[i].path == "/work/beta.xu" && links[i].tag_id == t_hot { kept_hot = true }
+    }
+    assert_true(kept_hot, "tag survived rename")
+    db4.close()
+
+    // 4. Corrupt .fidx auto-quarantine
+    rm_quiet(&wal)
+    bad_seg := "NOT_A_VALID_FIDX_FILE"
+    write_quiet(&base, &bad_seg)
+    $db5 := store.open_cache_db(copy_str(&base))
+    assert_eq_i(db5.load_all_entries().len, 0, "corrupt segment recovered empty")
+    corrupt_ok := stat_exists(&corrupt)
+    assert_true(corrupt_ok, "corrupt segment quarantined")
+    db5.close()
+
+    rm_quiet(&base)
+    rm_quiet(&wal)
+    rm_quiet(&corrupt)
+    println("PASS: store_test (FolioIdx v1 segment + WAL + trigrams + tag survival)")
+    << 0
+}

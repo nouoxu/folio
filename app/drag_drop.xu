@@ -1,0 +1,557 @@
+@folio/app
+
+core #folio/core
+plat #folio/platform
+rend #folio/render
+#time
+
+pub fn unique_dest_path(dir &string, base_name &string) string {
+    cand0 := plat.plat_join_path(dir, base_name)
+    if !plat.fs_exists(&cand0) { << cand0 }
+    dot := core.last_index_of_byte(base_name, 46)
+    $stem := *base_name + ""
+    $ext := ""
+    if dot > 0 && dot + 1 < base_name.len {
+        stem = (*base_name)[0:dot]
+        ext = (*base_name)[dot : base_name.len]
+    }
+    for n in 1:1000 {
+        nm := stem + " (" + str(n) + ")" + ext
+        c := plat.plat_join_path(dir, &nm)
+        if !plat.fs_exists(&c) { << c }
+    }
+    << plat.plat_join_path(dir, base_name)
+}
+
+pub fn titlebar_tabs_start_x(app &FolioApp, lay &FolioLayout, fonts $&rend.FontContext) int {
+    ttl := tr(app, "folio.title")
+    << lay.ctrl_strip_w + 8 + fonts.ui_text_width_styled(13.0, true, &ttl) + 14
+}
+
+pub fn compute_breadcrumb_segs(app &FolioApp, lay &FolioLayout, fonts $&rend.FontContext) []BreadcrumbSeg {
+    $out := []BreadcrumbSeg{}
+    t := app.cur_tab()
+    if t.mode != TAB_MODE_DIR || t.path_editing { << out }
+    pb := &lay.path_bar
+    $bx := pb.x + 10
+    root_s := "/"
+    rw := fonts.ui_text_width_styled(11.6, true, &root_s)
+    out.push(BreadcrumbSeg{x: bx - 4, w: rw + 8, path: "/", label: "/"})
+    bx += rw + 6
+    $clean := []string{}
+    $cur_pos := 0
+    $p := t.cwd + ""
+    while cur_pos < p.len {
+        sl := core.index_of_byte(&p, 47, cur_pos)
+        $part := ""
+        if sl < 0 {
+            part = p[cur_pos : p.len]
+            cur_pos = p.len
+        } else {
+            part = p[cur_pos:sl]
+            cur_pos = sl + 1
+        }
+        if part.len > 0 { clean.push(part) }
+    }
+    $start_i := 0
+    if clean.len > 4 {
+        start_i = clean.len - 4
+        bx += 24
+    }
+    $acc := ""
+    for i in 0:start_i { acc = acc + "/" + clean[i] }
+    for i in start_i:clean.len {
+        acc = acc + "/" + clean[i]
+        if bx >= pb.x + pb.w - 24 { <- }
+        is_last := i == clean.len - 1
+        nm := core.utf8_truncate_chars(&clean[i], 20)
+        nw := fonts.ui_text_width_styled(11.6, is_last, &nm)
+        out.push(BreadcrumbSeg{x: bx - 3, w: nw + 6, path: acc + "", label: nm})
+        bx += nw + 4
+        if !is_last { bx += 10 }
+    }
+    << out
+}
+
+pub fn hit_test_grid_index(a &FolioApp, lay &FolioLayout, mx int, my int) int {
+    x := lay.main_pane.x
+    y := lay.main_pane.y
+    w := lay.main_pane.w
+    h := lay.main_pane.h
+    if !core.rect_contains(x, y, w, h, mx, my) { << -1 }
+    card_w := 124
+    card_h := 112
+    gap := 12
+    cols := core.max_i(1, (w - 24) / (card_w + gap))
+    start_r := a.cur_tab().scroll / cols
+    lx := mx - (x + 16)
+    ly := my - (y + 16)
+    if lx < 0 || ly < 0 { << -1 }
+    col := lx / (card_w + gap)
+    row := ly / (card_h + gap)
+    if col >= cols { << -1 }
+    if lx % (card_w + gap) > card_w || ly % (card_h + gap) > card_h { << -1 }
+    idx := (start_r + row) * cols + col
+    if idx < 0 || idx >= a.rows.len { << -1 }
+    << idx
+}
+
+pub fn hit_test_row_or_card(a &FolioApp, lay &FolioLayout, mx int, my int) int {
+    if a.cur_tab().view_mode == core.VIEW_GRID {
+        << hit_test_grid_index(a, lay, mx, my)
+    }
+    if my >= lay.list_body_y && my < lay.main_pane.y + lay.main_pane.h && mx >= lay.main_pane.x && mx < lay.main_pane.x + lay.main_pane.w {
+        ri := a.cur_tab().scroll + (my - lay.list_body_y) / lay.list_row_h
+        if ri >= 0 && ri < a.rows.len { << ri }
+    }
+    << -1
+}
+
+pub fn (a $&FolioApp) clear_drag_target() {
+    a.drag_target_kind = DROP_NONE
+    a.drag_target_idx = -1
+    a.drag_target_label = ""
+    a.drag_target_path = ""
+    a.drag_target_tag_id = 0
+}
+
+fn contains_path(list &[]string, target &string) bool {
+    for i in 0:list.len {
+        if list[i] == *target { << true }
+    }
+    << false
+}
+
+pub fn (a $&FolioApp) update_drag_target(mx int, my int) {
+    a.clear_drag_target()
+    if a.drag_paths.len == 0 && !a.ext_drop_hover { << }
+    lay := compute_layout(a)
+    is_xuos := plat.platform_is_xuos()
+
+    // 1. Titlebar tabs drop target
+    if my < lay.titlebar.h {
+        abt_x := a.width - 38
+        insp_x := abt_x - 34 * 2
+        $cx := lay.ctrl_strip_w + 8 + core.sel_i(a.loc == "zh-CN", 30, 44) + 16
+        avail := core.max_i(0, insp_x - 12 - cx - 30)
+        $tw := 148
+        if a.tabs.len > 0 { tw = core.clamp_i(avail / a.tabs.len, 76, 148) }
+        for ti in 0:a.tabs.len {
+            tx := cx + ti * (tw + 4)
+            if core.rect_contains(tx, 6, tw, 28, mx, my) && ti != a.active_tab {
+                a.drag_target_kind = DROP_TAB
+                a.drag_target_idx = ti
+                a.drag_target_path = a.tabs[ti].cwd + ""
+                a.drag_target_label = a.tabs[ti].title + ""
+                <<
+            }
+        }
+        <<
+    }
+
+    // 2. Breadcrumb path segments
+    if my >= lay.path_bar.y && my < lay.path_bar.y + lay.path_bar.h {
+        for bi in 0:a.bc_segs.len {
+            seg := &a.bc_segs[bi]
+            if mx >= seg.x && mx < seg.x + seg.w {
+                if seg.path != a.cur_tab().cwd {
+                    a.drag_target_kind = DROP_BREADCRUMB
+                    a.drag_target_idx = bi
+                    a.drag_target_path = seg.path + ""
+                    a.drag_target_label = seg.label + ""
+                }
+                <<
+            }
+        }
+        <<
+    }
+
+    // 3. Sidebar Favorites, Tags, and Volumes
+    if lay.sidebar.w > 0 && mx < lay.sidebar.w && my >= lay.sidebar.y && my < lay.sidebar.y + lay.sidebar.h {
+        $cy := lay.sidebar.y + 32
+        for fi in 0:a.favorites.len {
+            if my >= cy && my < cy + 27 {
+                if !is_xuos || fi == 3 {
+                    a.drag_target_kind = DROP_FAVORITE
+                    a.drag_target_idx = fi
+                    a.drag_target_path = a.favorites[fi].path + ""
+                    a.drag_target_label = a.favorites[fi].label + ""
+                }
+                <<
+            }
+            cy += 27
+        }
+        if !is_xuos { cy += 28 }
+        cy += 40
+        max_tags_h := core.max_i(80, lay.sidebar.y + lay.sidebar.h - core.sel_i(is_xuos, 220, 150) - cy)
+        for ti in 0:a.engine.tags.len {
+            if ti * 25 + 25 > max_tags_h { <- }
+            if my >= cy && my < cy + 25 {
+                if !a.ext_drop_hover {
+                    a.drag_target_kind = DROP_TAG
+                    a.drag_target_idx = ti
+                    a.drag_target_tag_id = a.engine.tags[ti].id
+                    a.drag_target_label = "#" + a.engine.tags[ti].name
+                }
+                <<
+            }
+            cy += 25
+        }
+        $vy := lay.sidebar.y + lay.sidebar.h - core.sel_i(is_xuos, 186, 116)
+        for vi in 0:core.min_i(3, a.volumes.len) {
+            if my >= vy && my < vy + 26 && a.volumes[vi].active && a.volumes[vi].writable {
+                a.drag_target_kind = DROP_VOLUME
+                a.drag_target_idx = vi
+                a.drag_target_path = a.volumes[vi].path + ""
+                a.drag_target_label = a.volumes[vi].name + ""
+                <<
+            }
+            vy += 26
+        }
+        <<
+    }
+
+    // 4. Subfolder row or card in main pane
+    ri := hit_test_row_or_card(a, &lay, mx, my)
+    if ri >= 0 && a.rows[ri].is_dir && !contains_path(&a.drag_paths, &a.rows[ri].path) {
+        a.drag_target_kind = DROP_ROW_DIR
+        a.drag_target_idx = ri
+        a.drag_target_path = a.rows[ri].path + ""
+        a.drag_target_label = a.rows[ri].name + ""
+    }
+}
+
+pub fn (a $&FolioApp) perform_transfer_paths(src_paths &[]string, dst_dir &string, is_copy bool) int {
+    if src_paths.len == 0 || dst_dir.len == 0 { << 0 }
+    norm_dst := plat.plat_norm_path(dst_dir)
+    if !plat.fs_is_dir(&norm_dst) { << 0 }
+    $moved_srcs := []string{}
+    $moved_dsts := []string{}
+    $count := 0
+    for i in 0:src_paths.len {
+        src := src_paths[i] + ""
+        if !plat.fs_exists(&src) { -> }
+        bname := plat.plat_basename(&src)
+        if !is_copy && plat.plat_parent_dir(&src) == norm_dst { -> }
+        dst := unique_dest_path(&norm_dst, &bname)
+        $ok := false
+        if is_copy { ok = plat.fs_copy_recursive(&src, &dst) }
+        else { ok = plat.fs_move_safe(&src, &dst) }
+        if ok {
+            count += 1
+            if is_copy {
+                a.ensure_path_indexed(&dst)
+            } else {
+                new_name := plat.plat_basename(&dst)
+                a.db.rename_entry_tree(&src, &dst, &new_name, &norm_dst)
+                _ := a.engine.rename_path(&src, &dst, &new_name, &norm_dst)
+                moved_srcs.push(src)
+                moved_dsts.push(dst)
+            }
+        }
+    }
+    if moved_srcs.len > 0 {
+        a.undo_stack.push(UndoOp{kind: UNDO_MOVE, src_paths: clone_strs(&moved_srcs), dst_paths: clone_strs(&moved_dsts)})
+        if a.undo_stack.len > 20 {
+            $trim := []UndoOp{}
+            for ui in 1:a.undo_stack.len {
+                trim.push(UndoOp{kind: a.undo_stack[ui].kind, src_paths: clone_strs(&a.undo_stack[ui].src_paths), dst_paths: clone_strs(&a.undo_stack[ui].dst_paths)})
+            }
+            a.undo_stack = trim
+        }
+    }
+    << count
+}
+
+fn clone_strs(src &[]string) []string {
+    $out := []string{}
+    for i in 0:src.len { out.push(src[i] + "") }
+    << out
+}
+
+pub fn (a $&FolioApp) attach_tag_to_paths(paths &[]string, tag_id int) int {
+    if paths.len == 0 || tag_id <= 0 { << 0 }
+    $count := 0
+    for i in 0:paths.len {
+        p := paths[i] + ""
+        a.ensure_path_indexed(&p)
+        $ino := 0
+        did := a.engine.find_doc_id(&p)
+        if did >= 0 { ino = a.engine.docs[did].ino }
+        if a.db.attach_tag(p + "", tag_id, ino) {
+            _ := a.engine.attach_tag(&p, tag_id)
+            count += 1
+        }
+    }
+    a.sync_row_tags_from_engine()
+    << count
+}
+
+pub fn (a $&FolioApp) finish_drag_drop(mx int, my int, mods int) bool {
+    a.drag_copy_mode = (mods & core.MOD_ALT) != 0
+    a.update_drag_target(mx, my)
+    kind := a.drag_target_kind
+    tpath := a.drag_target_path + ""
+    tlbl := a.drag_target_label + ""
+    ttag := a.drag_target_tag_id
+    dpaths := clone_strs(&a.drag_paths)
+    is_copy := a.drag_copy_mode
+    is_zh := a.loc == "zh-CN"
+    a.drag_active = false
+    a.drag_src = ""
+    a.drag_paths = []string{}
+    a.clear_drag_target()
+    if kind == DROP_NONE || dpaths.len == 0 {
+        a.needs_full_redraw = true
+        << false
+    }
+    if plat.platform_is_xuos() {
+        src0 := dpaths[0] + ""
+        if is_xuos_writable_path(&src0) {
+            if kind == DROP_FAVORITE { << a.trigger_xuos_cross_vol_move(&src0, 1) }
+            if kind == DROP_VOLUME {
+                if tpath == "/Volumes/NVMe" { << a.trigger_xuos_cross_vol_move(&src0, 2) }
+                if tpath == "/Volumes/SATA" { << a.trigger_xuos_cross_vol_move(&src0, 3) }
+            }
+        }
+        if kind == DROP_TAG && ttag > 0 {
+            n := a.attach_tag_to_paths(&dpaths, ttag)
+            a.set_toast(core.sel_s(is_zh, "已打标签 ", "Tagged ") + tlbl + " (" + str(n) + ")", int(time.now() / 1000000))
+            << true
+        }
+        a.needs_full_redraw = true
+        << false
+    }
+    if kind == DROP_TAG && ttag > 0 {
+        n := a.attach_tag_to_paths(&dpaths, ttag)
+        a.set_toast(core.sel_s(is_zh, "已添加标签 ", "Tagged ") + tlbl + " (" + str(n) + ")", int(time.now() / 1000000))
+        << true
+    }
+    n := a.perform_transfer_paths(&dpaths, &tpath, is_copy)
+    if n > 0 {
+        verb := core.sel_s(is_copy, core.sel_s(is_zh, "已复制 ", "Copied "), core.sel_s(is_zh, "已移动 ", "Moved "))
+        a.set_toast(verb + str(n) + core.sel_s(is_zh, " 项 → ", " item(s) → ") + tlbl, int(time.now() / 1000000))
+        a.reload_view()
+        << true
+    }
+    a.needs_full_redraw = true
+    << false
+}
+
+pub fn (a $&FolioApp) handle_external_os_drop(paths &[]string, mx int, my int) bool {
+    a.ext_drop_hover = false
+    if paths.len == 0 { << false }
+    a.update_drag_target(mx, my)
+    $dst_dir := a.cur_tab().cwd + ""
+    if a.drag_target_path.len > 0 && a.drag_target_kind != DROP_TAG {
+        dst_dir = a.drag_target_path + ""
+    }
+    a.clear_drag_target()
+    if a.cur_tab().mode == TAB_MODE_TAG && !plat.fs_is_dir(&dst_dir) && a.cfg.indexed_roots.len > 0 {
+        dst_dir = a.cfg.indexed_roots[0] + ""
+    }
+    is_zh := a.loc == "zh-CN"
+    n := a.perform_transfer_paths(paths, &dst_dir, true)
+    if n > 0 {
+        a.set_toast(core.sel_s(is_zh, "已导入 ", "Imported ") + str(n) + core.sel_s(is_zh, " 项到 ", " item(s) → ") + plat.plat_basename(&dst_dir), int(time.now() / 1000000))
+        a.reload_view()
+        << true
+    }
+    a.needs_full_redraw = true
+    << false
+}
+
+pub fn (a $&FolioApp) undo_last_op() bool {
+    if a.undo_stack.len == 0 { << false }
+    last_i := a.undo_stack.len - 1
+    op := UndoOp{
+        kind: a.undo_stack[last_i].kind,
+        src_paths: clone_strs(&a.undo_stack[last_i].src_paths),
+        dst_paths: clone_strs(&a.undo_stack[last_i].dst_paths)
+    }
+    $ns := []UndoOp{}
+    for i in 0:last_i {
+        ns.push(UndoOp{kind: a.undo_stack[i].kind, src_paths: clone_strs(&a.undo_stack[i].src_paths), dst_paths: clone_strs(&a.undo_stack[i].dst_paths)})
+    }
+    a.undo_stack = ns
+    $ok_cnt := 0
+    for i in 0:core.min_i(op.src_paths.len, op.dst_paths.len) {
+        cur_p := op.dst_paths[i] + ""
+        orig_p := op.src_paths[i] + ""
+        if plat.fs_exists(&cur_p) && !plat.fs_exists(&orig_p) {
+            if plat.fs_move_safe(&cur_p, &orig_p) {
+                nm := plat.plat_basename(&orig_p)
+                par := plat.plat_parent_dir(&orig_p)
+                a.db.rename_entry_tree(&cur_p, &orig_p, &nm, &par)
+                _ := a.engine.rename_path(&cur_p, &orig_p, &nm, &par)
+                ok_cnt += 1
+            }
+        }
+    }
+    is_zh := a.loc == "zh-CN"
+    if ok_cnt > 0 {
+        a.set_toast(core.sel_s(is_zh, "已撤销操作 (", "Undone (") + str(ok_cnt) + ")", int(time.now() / 1000000))
+        a.reload_view()
+        << true
+    }
+    << false
+}
+
+pub fn render_drag_ghost(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.FontContext) {
+    th := &app.theme
+    is_zh := app.loc == "zh-CN"
+    if app.ext_drop_hover {
+        lay := compute_layout(app)
+        raster.fill_rect_alpha(lay.main_pane.x, lay.main_pane.y, lay.main_pane.w, lay.main_pane.h, th.accent_rgb, 30)
+        raster.draw_rounded_border(lay.main_pane.x + 8, lay.main_pane.y + 8, lay.main_pane.w - 16, lay.main_pane.h - 16, 12, th.accent_rgb)
+        $msg := core.sel_s(is_zh, "松开以导入到当前文件夹", "Drop files to import here")
+        if app.drag_target_label.len > 0 {
+            msg = core.sel_s(is_zh, "松开以导入到 ", "Drop to import into ") + app.drag_target_label
+        }
+        mw := fonts.ui_text_width_styled(14.0, true, &msg) + 40
+        mx := lay.main_pane.x + (lay.main_pane.w - mw) / 2
+        my := lay.main_pane.y + (lay.main_pane.h - 44) / 2
+        raster.fill_rounded_rect(mx, my, mw, 44, 10, th.elevated_bg)
+        raster.draw_rounded_border(mx, my, mw, 44, 10, th.accent_rgb)
+        _ := fonts.draw_ui_text_cy(raster, mx + 20, my, 44, 14.0, th.accent_rgb, 255, true, &msg, mx + 8, my, mx + mw - 8, my + 44)
+        <<
+    }
+    if !app.drag_active || app.drag_paths.len == 0 { << }
+    $pill := core.sel_s(app.drag_copy_mode, core.sel_s(is_zh, "复制", "Copy"), core.sel_s(is_zh, "移动", "Move"))
+    $pill_col := core.sel_i(app.drag_copy_mode, th.success_rgb, core.XU_BRAND_500)
+    if app.drag_target_kind == DROP_TAG {
+        pill = core.sel_s(is_zh, "打标签", "Tag")
+        td := app.tag_by_id(app.drag_target_tag_id)
+        if td.id > 0 { pill_col = td.color_rgb }
+    }
+    $name_s := plat.plat_basename(&app.drag_paths[0])
+    if app.drag_paths.len > 1 {
+        name_s = str(app.drag_paths.len) + core.sel_s(is_zh, " 项", " items")
+    }
+    $tgt_s := ""
+    if app.drag_target_label.len > 0 { tgt_s = "  →  " + app.drag_target_label }
+    lbl := name_s + tgt_s
+    pw := fonts.ui_text_width_styled(10.5, true, &pill) + 14
+    lw := fonts.ui_text_width_styled(11.5, true, &lbl)
+    dw := core.clamp_i(pw + lw + 32, 128, 360)
+    dx := core.clamp_i(app.hover_x + 14, 8, app.width - dw - 8)
+    dy := core.clamp_i(app.hover_y - 18, 8, app.height - 40)
+    raster.fill_soft_shadow(dx, dy, dw, 30, 8, 8, 96)
+    raster.fill_rounded_rect(dx, dy, dw, 30, 8, th.elevated_bg)
+    raster.draw_rounded_border(dx, dy, dw, 30, 8, pill_col)
+    raster.fill_rounded_rect(dx + 6, dy + 6, pw, 18, 9, pill_col)
+    _ := fonts.draw_ui_text_cy(raster, dx + 13, dy + 6, 18, 10.5, 0xFFFFFF, 255, true, &pill, dx + 6, dy + 6, dx + 6 + pw, dy + 24)
+    _ := fonts.draw_ui_text_cy(raster, dx + pw + 14, dy, 30, 11.5, th.fg_rgb, 255, true, &lbl, dx + pw + 12, dy, dx + dw - 8, dy + 30)
+}
+
+pub fn (a $&FolioApp) open_context_menu(x int, y int, target_path string) {
+    a.ctx_open = true
+    a.ctx_x = x
+    a.ctx_y = y
+    a.ctx_target = target_path
+    a.ctx_items = [
+        CtxMenuItem{id: "quicklook", label: core.sel_s(a.loc == "zh-CN", "快速预览", "Quick Look"), shortcut: "Space", danger: false, sep_after: false},
+        CtxMenuItem{id: "open", label: tr(a, "folio.btn_open"), shortcut: "Enter", danger: false, sep_after: false},
+        CtxMenuItem{id: "reveal", label: tr(a, "folio.btn_reveal"), shortcut: "", danger: false, sep_after: true},
+        CtxMenuItem{id: "new_tag", label: tr(a, "folio.btn_new_tag"), shortcut: "T", danger: false, sep_after: false},
+        CtxMenuItem{id: "rename", label: tr(a, "folio.btn_rename"), shortcut: "F2", danger: false, sep_after: false},
+        CtxMenuItem{id: "copy_path", label: tr(a, "folio.btn_copy_path"), shortcut: "⌘C", danger: false, sep_after: true},
+        CtxMenuItem{id: "delete", label: tr(a, "folio.btn_delete"), shortcut: "Del", danger: true, sep_after: false}
+    ]
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) exec_ctx_item(id &string) {
+    tgt := a.ctx_target + ""
+    a.ctx_open = false
+    if *id == "quicklook" && tgt.len > 0 {
+        a.open_quicklook()
+    } else if *id == "open" && tgt.len > 0 {
+        a.open_item(&tgt, plat.fs_is_dir(&tgt))
+    } else if *id == "reveal" && tgt.len > 0 {
+        a.reveal_and_locate(&tgt)
+    } else if *id == "new_tag" {
+        a.modal_target = tgt
+        a.open_new_tag_modal()
+    } else if *id == "rename" && tgt.len > 0 {
+        a.modal = MODAL_RENAME
+        a.modal_target = tgt
+        a.modal_input = plat.plat_basename(&tgt)
+    } else if *id == "copy_path" && tgt.len > 0 {
+        if plat.platform_is_xuos() { a.clip_req = tgt }
+        else { _ := plat.host_clipboard_set(&tgt) }
+        a.set_toast("Copied path", int(time.now() / 1000000))
+    } else if *id == "delete" && tgt.len > 0 {
+        a.modal = MODAL_CONFIRM_DEL
+        a.modal_target = tgt
+    }
+    a.needs_full_redraw = true
+}
+
+pub fn clone_str_vec(src &[]string) []string {
+    $out := []string{}
+    for i in 0:src.len { out.push(src[i] + "") }
+    << out
+}
+
+pub fn clone_int_vec(src &[]int) []int {
+    $out := []int{}
+    for i in 0:src.len { out.push(src[i]) }
+    << out
+}
+
+pub fn (a $&FolioApp) swap_tabs(i int, j int) {
+    if i < 0 || j < 0 || i >= a.tabs.len || j >= a.tabs.len || i == j { << }
+    tmp_id := a.tabs[i].id
+    tmp_t := a.tabs[i].title + ""
+    tmp_m := a.tabs[i].mode
+    tmp_c := a.tabs[i].cwd + ""
+    tmp_x := a.tabs[i].xuos_sect
+    tmp_h := clone_str_vec(&a.tabs[i].history)
+    tmp_hi := a.tabs[i].hist_idx
+    tmp_tg := clone_int_vec(&a.tabs[i].active_tag_ids)
+    tmp_sq := a.tabs[i].search_q + ""
+    tmp_sg := a.tabs[i].search_global
+    tmp_pe := a.tabs[i].path_editing
+    tmp_pi := a.tabs[i].path_input + ""
+    tmp_vm := a.tabs[i].view_mode
+    tmp_sc := a.tabs[i].sort_col
+    tmp_sa := a.tabs[i].sort_asc
+    tmp_sr := a.tabs[i].scroll
+    tmp_si := a.tabs[i].sel_idx
+    tmp_sp := clone_str_vec(&a.tabs[i].selected_paths)
+
+    j_id := a.tabs[j].id
+    j_t := a.tabs[j].title + ""
+    j_m := a.tabs[j].mode
+    j_c := a.tabs[j].cwd + ""
+    j_x := a.tabs[j].xuos_sect
+    j_h := clone_str_vec(&a.tabs[j].history)
+    j_hi := a.tabs[j].hist_idx
+    j_tg := clone_int_vec(&a.tabs[j].active_tag_ids)
+    j_sq := a.tabs[j].search_q + ""
+    j_sg := a.tabs[j].search_global
+    j_pe := a.tabs[j].path_editing
+    j_pi := a.tabs[j].path_input + ""
+    j_vm := a.tabs[j].view_mode
+    j_sc := a.tabs[j].sort_col
+    j_sa := a.tabs[j].sort_asc
+    j_sr := a.tabs[j].scroll
+    j_si := a.tabs[j].sel_idx
+    j_sp := clone_str_vec(&a.tabs[j].selected_paths)
+
+    a.tabs[i] = TabState{
+        id: j_id, title: j_t, mode: j_m, cwd: j_c, xuos_sect: j_x,
+        history: j_h, hist_idx: j_hi, active_tag_ids: j_tg,
+        search_q: j_sq, search_global: j_sg, path_editing: j_pe, path_input: j_pi,
+        view_mode: j_vm, sort_col: j_sc, sort_asc: j_sa,
+        scroll: j_sr, sel_idx: j_si, selected_paths: j_sp
+    }
+    a.tabs[j] = TabState{
+        id: tmp_id, title: tmp_t, mode: tmp_m, cwd: tmp_c, xuos_sect: tmp_x,
+        history: tmp_h, hist_idx: tmp_hi, active_tag_ids: tmp_tg,
+        search_q: tmp_sq, search_global: tmp_sg, path_editing: tmp_pe, path_input: tmp_pi,
+        view_mode: tmp_vm, sort_col: tmp_sc, sort_asc: tmp_sa,
+        scroll: tmp_sr, sel_idx: tmp_si, selected_paths: tmp_sp
+    }
+}

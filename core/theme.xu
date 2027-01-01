@@ -1,0 +1,117 @@
+@folio/core
+
+pub const XU_BRAND_500 = 0x7C3AED
+pub const XU_BRAND_GLOW = 0xA855F7
+pub const XU_SKY = 0x38BDF8
+pub const XU_AMBER = 0xF59E0B
+pub const XU_SUCCESS = 0x22C55E
+pub const XU_DANGER = 0xEF4444
+
+pub const TAG_COLOR_RED = 0xEF4444
+pub const TAG_COLOR_ORANGE = 0xFB923C
+pub const TAG_COLOR_AMBER = 0xF59E0B
+pub const TAG_COLOR_GREEN = 0x22C55E
+pub const TAG_COLOR_SKY = 0x38BDF8
+pub const TAG_COLOR_BLUE = 0x3B82F6
+pub const TAG_COLOR_VIOLET = 0xA855F7
+pub const TAG_COLOR_SLATE = 0x94A3B8
+
+pub fn tag_palette_colors() []int {
+    << [
+        TAG_COLOR_RED,
+        TAG_COLOR_ORANGE,
+        TAG_COLOR_AMBER,
+        TAG_COLOR_GREEN,
+        TAG_COLOR_SKY,
+        TAG_COLOR_BLUE,
+        TAG_COLOR_VIOLET,
+        TAG_COLOR_SLATE
+    ]
+}
+
+pub struct FolioTheme {
+    pub name string
+    pub label string
+    pub is_dark bool
+    pub corner_radius int
+    pub canvas_bg int
+    pub surface_bg int
+    pub elevated_bg int
+    pub border_rgb int
+    pub fg_rgb int
+    pub muted_rgb int
+    pub accent_rgb int
+    pub sky_rgb int
+    pub amber_rgb int
+    pub success_rgb int
+    pub danger_rgb int
+    pub match_bg int
+    pub match_fg int
+}
+
+pub fn builtin_theme_names() []string {
+    << [
+        "obsidian-dark",
+        "paper-light",
+        "midnight-jade",
+        "tokyo-night",
+        "nord",
+        "warm-parchment"
+    ]
+}
+
+pub fn theme_by_name(name_in &string) FolioTheme {
+    nm := to_lower_ascii(name_in)
+    if nm == "paper-light" || nm == "light" {
+        << FolioTheme{
+            name: "paper-light", label: "Paper Light", is_dark: false, corner_radius: 7,
+            canvas_bg: 0xF5F6FA, surface_bg: 0xFFFFFF, elevated_bg: 0xEEF0F6, border_rgb: 0xD4D8E4,
+            fg_rgb: 0x111827, muted_rgb: 0x64748B, accent_rgb: 0x0284C7,
+            sky_rgb: 0x0284C7, amber_rgb: 0xD97706, success_rgb: 0x16A34A, danger_rgb: 0xDC2626,
+            match_bg: 0xFEF08A, match_fg: 0x1E293B
+        }
+    }
+    if nm == "midnight-jade" {
+        << FolioTheme{
+            name: "midnight-jade", label: "Midnight Jade", is_dark: true, corner_radius: 7,
+            canvas_bg: 0x0A1210, surface_bg: 0x101C19, elevated_bg: 0x162622, border_rgb: 0x243D36,
+            fg_rgb: 0xECFDF5, muted_rgb: 0x7BA69A, accent_rgb: 0x10B981,
+            sky_rgb: 0x2DD4BF, amber_rgb: 0xFBBF24, success_rgb: 0x34D399, danger_rgb: 0xFB7185,
+            match_bg: 0x064E3B, match_fg: 0x6EE7B7
+        }
+    }
+    if nm == "tokyo-night" {
+        << FolioTheme{
+            name: "tokyo-night", label: "Tokyo Night", is_dark: true, corner_radius: 7,
+            canvas_bg: 0x16161E, surface_bg: 0x1A1B26, elevated_bg: 0x24283B, border_rgb: 0x343B58,
+            fg_rgb: 0xC0CAF5, muted_rgb: 0x787C99, accent_rgb: 0x7AA2F7,
+            sky_rgb: 0x7DCFFF, amber_rgb: 0xE0AF68, success_rgb: 0x9ECE6A, danger_rgb: 0xF7768E,
+            match_bg: 0x3D59A1, match_fg: 0xFFFFFF
+        }
+    }
+    if nm == "nord" {
+        << FolioTheme{
+            name: "nord", label: "Nord", is_dark: true, corner_radius: 7,
+            canvas_bg: 0x242933, surface_bg: 0x2E3440, elevated_bg: 0x3B4252, border_rgb: 0x4C566A,
+            fg_rgb: 0xECEFF4, muted_rgb: 0x9AA5B8, accent_rgb: 0x88C0D0,
+            sky_rgb: 0x81A1C1, amber_rgb: 0xEBCB8B, success_rgb: 0xA3BE8C, danger_rgb: 0xBF616A,
+            match_bg: 0x4C566A, match_fg: 0xEBCB8B
+        }
+    }
+    if nm == "warm-parchment" {
+        << FolioTheme{
+            name: "warm-parchment", label: "Warm Parchment", is_dark: false, corner_radius: 7,
+            canvas_bg: 0xF4EFE6, surface_bg: 0xFBF8F3, elevated_bg: 0xECE4D7, border_rgb: 0xD3C6B2,
+            fg_rgb: 0x2B241D, muted_rgb: 0x7C6E5D, accent_rgb: 0xB45309,
+            sky_rgb: 0x0369A1, amber_rgb: 0xC2410C, success_rgb: 0x15803D, danger_rgb: 0xB91C1C,
+            match_bg: 0xFDE68A, match_fg: 0x451A03
+        }
+    }
+    << FolioTheme{
+        name: "obsidian-dark", label: "Obsidian Dark", is_dark: true, corner_radius: 7,
+        canvas_bg: 0x0C0B10, surface_bg: 0x13111A, elevated_bg: 0x1B1826, border_rgb: 0x2C273D,
+        fg_rgb: 0xF4F3F8, muted_rgb: 0x938DA8, accent_rgb: 0x38BDF8,
+        sky_rgb: 0x38BDF8, amber_rgb: 0xF59E0B, success_rgb: 0x22C55E, danger_rgb: 0xF43F5E,
+        match_bg: 0x1E3A5F, match_fg: 0x7DD3FC
+    }
+}

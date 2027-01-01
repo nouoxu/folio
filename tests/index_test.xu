@@ -1,0 +1,102 @@
+@main
+
+core #folio/core
+store #folio/store
+idx #folio/index
+#os
+
+fn assert_eq_i(got int, want int, msg string) {
+    if got != want {
+        eprintln("FAIL: " + msg + " (got " + str(got) + ", want " + str(want) + ")")
+        <<< 1
+    }
+}
+
+fn assert_true(cond bool, msg string) {
+    if !cond {
+        eprintln("FAIL: " + msg)
+        <<< 1
+    }
+}
+
+fn rm_all_quiet(path &string) {
+    _ := os.remove_all(*path) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn mkdir_all_quiet(path &string) {
+    _ := os.mkdir_all(*path) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn write_quiet(path &string, data &string) {
+    _ := os.write(*path, *data) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn copy_str(s &string) string {
+    << *s + ""
+}
+
+fn main() int {
+    // 1. Trigram galloping intersection (skewed sizes 1:100)
+    $small := [5, 42, 999, 1500]
+    $large := []int{}
+    for i in 0:2000 { large.push(i) }
+    inter := idx.intersect_sorted(&small, &large)
+    assert_eq_i(inter.len, 4, "gallop small-in-large len")
+    inter2 := idx.intersect_sorted(&large, &small)
+    assert_eq_i(inter2.len, 4, "gallop large-in-small len")
+
+    // 2. Persisted trigram export & hydrate roundtrip (ASCII + CJK)
+    $tri := idx.trigram_index_new(64)
+    tri.add_doc(0, &"design_spec.md")
+    tri.add_doc(1, &"归藏架构文档.md")
+    tri.add_doc(2, &"database_engine.xu")
+    pers := tri.export_persisted()
+    $tri2 := idx.trigram_index_new(64)
+    tri2.hydrate_persisted(&pers)
+    $f1 := false
+    c1 := tri2.query_candidates(&"归藏", $&f1)
+    assert_true(f1 && c1.len == 1 && c1[0] == 1, "hydrated CJK trigram lookup")
+    $f2 := false
+    c2 := tri2.query_candidates(&"engine", $&f2)
+    assert_true(f2 && c2.len == 1 && c2[0] == 2, "hydrated ASCII trigram lookup")
+
+    // 3. Real directory incremental scan + dir_mtimes skip + content grep
+    tmp := "/tmp/folio_index_test_dir"
+    sub := copy_str(&tmp) + "/sub"
+    f_alpha := copy_str(&tmp) + "/alpha.txt"
+    f_cjk := copy_str(&tmp) + "/sub/笔记.md"
+    d_alpha := "hello unique_needle_xyz\n"
+    d_cjk := "归藏索引测试\n"
+    rm_all_quiet(&tmp)
+    mkdir_all_quiet(&sub)
+    write_quiet(&f_alpha, &d_alpha)
+    write_quiet(&f_cjk, &d_cjk)
+
+    $db := store.open_cache_db(":memory:")
+    ig := core.default_ignore_dirs()
+    s1 := idx.scan_root_sync($&db, copy_str(&tmp), &ig, 1000, true)
+    assert_true(s1.files >= 2, "scan found files")
+    s2 := idx.scan_root_sync($&db, copy_str(&tmp), &ig, 1000, true)
+    assert_true(s2.skipped_dirs >= 1, "incremental scan skipped unchanged dir")
+
+    $eng := idx.search_engine_new(64)
+    eng.load_from_db(&db)
+    $us := 0
+    hits_g := eng.search(&"content:unique_needle_xyz", &"", &[]int{}, 10, $&us)
+    assert_eq_i(hits_g.len, 1, "content grep hit")
+    hits_c := eng.search(&"笔记", &"", &[]int{}, 10, $&us)
+    assert_eq_i(hits_c.len, 1, "CJK filename search")
+
+    rm_all_quiet(&tmp)
+    println("PASS: index_test (gallop + trigram persist + incremental scan + content grep)")
+    << 0
+}

@@ -1,0 +1,377 @@
+@folio/platform
+$windows
+
+#ffi
+
+const KEY_DROP_WIN = "folio.platform.drop.windows"
+
+const DW_INIT = 0
+const DW_GET_TID = 8
+const DW_GET_ACTIVE = 16
+const DW_ENUM_THREAD = 24
+const DW_GET_CLASS_W = 32
+const DW_SET_WIN_LONG = 40
+const DW_CALL_WNDPROC = 48
+const DW_DRAG_ACCEPT = 56
+const DW_DRAG_QUERY = 64
+const DW_DRAG_FINISH = 72
+const DW_HWND = 80
+const DW_PREV_PROC = 88
+const DW_FOUND_MATCH = 96
+const DW_FOUND_FIRST = 104
+const DW_GET_WIN_RECT = 112
+const DW_IS_ZOOMED = 120
+const DW_SHOW_WIN = 128
+const DW_SET_WIN_POS = 136
+const DW_GET_DPI = 144
+const DW_MON_FROM_WIN = 152
+const DW_GET_MON_INFO = 160
+const DW_SIZE = 256
+
+extern "C" {
+    fn hdw_get_tid(fp c_ptr) u32 = dynamic
+    fn hdw_get_active_win(fp c_ptr) c_ptr = dynamic
+    fn hdw_enum_thread_wins(fp c_ptr, tid u32, cb c_ptr, lp c_ptr) i32 = dynamic
+    fn hdw_get_class_name(fp c_ptr, hwnd c_ptr, buf c_ptr, max_c c_int) c_int = dynamic
+    fn hdw_set_win_long_ptr(fp c_ptr, hwnd c_ptr, idx c_int, new_val c_ptr) c_ptr = dynamic
+    fn hdw_call_win_proc(fp c_ptr, prev c_ptr, hwnd c_ptr, msg u32, wp u64, lp i64) i64 = dynamic
+    fn hdw_drag_accept(fp c_ptr, hwnd c_ptr, accept i32) = dynamic
+    fn hdw_drag_query(fp c_ptr, hdrop c_ptr, idx u32, buf c_ptr, cch u32) u32 = dynamic
+    fn hdw_drag_finish(fp c_ptr, hdrop c_ptr) = dynamic
+    fn hdw_get_win_rect(fp c_ptr, hwnd c_ptr, rect c_ptr) i32 = dynamic
+    fn hdw_is_zoomed(fp c_ptr, hwnd c_ptr) i32 = dynamic
+    fn hdw_show_win(fp c_ptr, hwnd c_ptr, cmd c_int) i32 = dynamic
+    fn hdw_set_win_pos(fp c_ptr, hwnd c_ptr, after c_ptr, x c_int, y c_int, cx c_int, cy c_int, flags u32) i32 = dynamic
+    fn hdw_get_dpi_win(fp c_ptr, hwnd c_ptr) u32 = dynamic
+    fn hdw_mon_from_win(fp c_ptr, hwnd c_ptr, flags u32) c_ptr = dynamic
+    fn hdw_get_mon_info(fp c_ptr, hmon c_ptr, info c_ptr) i32 = dynamic
+}
+
+fn dw_blob() c_ptr {
+    unsafe { << ffi.process_slot_get_or_alloc(&KEY_DROP_WIN, DW_SIZE) }
+}
+
+fn dw_ensure() bool {
+    unsafe {
+        b := dw_blob()
+        if ffi.is_null(b) { << false }
+        if ffi.read_i64(b, DW_INIT) != 0 {
+            << !ffi.is_null(ffi.read_ptr(b, DW_DRAG_ACCEPT)) &&
+               !ffi.is_null(ffi.read_ptr(b, DW_DRAG_QUERY)) &&
+               !ffi.is_null(ffi.read_ptr(b, DW_DRAG_FINISH)) &&
+               !ffi.is_null(ffi.read_ptr(b, DW_SET_WIN_LONG)) &&
+               !ffi.is_null(ffi.read_ptr(b, DW_CALL_WNDPROC))
+        }
+        k32 := ffi.dlopen(&"kernel32.dll")
+        u32d := ffi.dlopen(&"user32.dll")
+        s32 := ffi.dlopen(&"shell32.dll")
+        if !ffi.is_null(k32) {
+            ffi.write_ptr(b, DW_GET_TID, ffi.dlsym(k32, &"GetCurrentThreadId"))
+        }
+        if !ffi.is_null(u32d) {
+            ffi.write_ptr(b, DW_GET_ACTIVE, ffi.dlsym(u32d, &"GetActiveWindow"))
+            ffi.write_ptr(b, DW_ENUM_THREAD, ffi.dlsym(u32d, &"EnumThreadWindows"))
+            ffi.write_ptr(b, DW_GET_CLASS_W, ffi.dlsym(u32d, &"GetClassNameW"))
+            ffi.write_ptr(b, DW_SET_WIN_LONG, ffi.dlsym(u32d, &"SetWindowLongPtrW"))
+            ffi.write_ptr(b, DW_CALL_WNDPROC, ffi.dlsym(u32d, &"CallWindowProcW"))
+            ffi.write_ptr(b, DW_GET_WIN_RECT, ffi.dlsym(u32d, &"GetWindowRect"))
+            ffi.write_ptr(b, DW_IS_ZOOMED, ffi.dlsym(u32d, &"IsZoomed"))
+            ffi.write_ptr(b, DW_SHOW_WIN, ffi.dlsym(u32d, &"ShowWindow"))
+            ffi.write_ptr(b, DW_SET_WIN_POS, ffi.dlsym(u32d, &"SetWindowPos"))
+            ffi.write_ptr(b, DW_GET_DPI, ffi.dlsym(u32d, &"GetDpiForWindow"))
+            ffi.write_ptr(b, DW_MON_FROM_WIN, ffi.dlsym(u32d, &"MonitorFromWindow"))
+            ffi.write_ptr(b, DW_GET_MON_INFO, ffi.dlsym(u32d, &"GetMonitorInfoW"))
+        }
+        if !ffi.is_null(s32) {
+            ffi.write_ptr(b, DW_DRAG_ACCEPT, ffi.dlsym(s32, &"DragAcceptFiles"))
+            ffi.write_ptr(b, DW_DRAG_QUERY, ffi.dlsym(s32, &"DragQueryFileW"))
+            ffi.write_ptr(b, DW_DRAG_FINISH, ffi.dlsym(s32, &"DragFinish"))
+        }
+        ffi.write_i64(b, DW_INIT, 1)
+        << !ffi.is_null(ffi.read_ptr(b, DW_DRAG_ACCEPT)) &&
+           !ffi.is_null(ffi.read_ptr(b, DW_DRAG_QUERY)) &&
+           !ffi.is_null(ffi.read_ptr(b, DW_DRAG_FINISH)) &&
+           !ffi.is_null(ffi.read_ptr(b, DW_SET_WIN_LONG)) &&
+           !ffi.is_null(ffi.read_ptr(b, DW_CALL_WNDPROC))
+    }
+}
+
+fn hdw_dpi_scale(hwnd c_ptr) f64 {
+    if ffi.is_null(hwnd) { << 1.0 }
+    unsafe {
+        dpi_fn := ffi.read_ptr(dw_blob(), DW_GET_DPI)
+        if ffi.is_null(dpi_fn) { << 1.0 }
+        dpi := int(hdw_get_dpi_win(dpi_fn, hwnd))
+        if dpi <= 0 { << 1.0 }
+        sc := f64(dpi) / 96.0
+        if sc < 0.75 { << 1.0 }
+        if sc > 4.0 { << 4.0 }
+        << sc
+    }
+}
+
+fn win_drop_read_utf16(buf c_ptr, count int) string {
+    if ffi.is_null(buf) || count <= 0 { << "" }
+    $words := []u16{}
+    words.reserve(count)
+    unsafe {
+        for i in 0:count {
+            words.push(ffi.read_u16(buf, i * 2))
+        }
+    }
+    << ffi.utf16le_words_to_utf8(&words)
+}
+
+fn win_drop_enum_cb(hwnd c_ptr, lp c_ptr) i32 {
+    unsafe {
+        if ffi.is_null(lp) || ffi.is_null(hwnd) { << i32(1) }
+        if ffi.is_null(ffi.read_ptr(lp, DW_FOUND_FIRST)) {
+            ffi.write_ptr(lp, DW_FOUND_FIRST, hwnd)
+        }
+        gcn := ffi.read_ptr(lp, DW_GET_CLASS_W)
+        if !ffi.is_null(gcn) {
+            buf := ffi.calloc(130)
+            if !ffi.is_null(buf) {
+                n := int(hdw_get_class_name(gcn, hwnd, buf, i32(64)))
+                cls_name := win_drop_read_utf16(buf, n)
+                ffi.free(buf)
+                if cls_name == "XuPlatformWindowClass" {
+                    ffi.write_ptr(lp, DW_FOUND_MATCH, hwnd)
+                    << i32(0)
+                }
+            }
+        }
+        << i32(1)
+    }
+}
+
+fn hdw_lp_low_i16(lp i64) int {
+    v := int(lp & i64(0xFFFF))
+    if (v & 0x8000) != 0 { << v - 65536 }
+    << v
+}
+
+fn hdw_lp_high_i16(lp i64) int {
+    v := int((lp >> 16) & i64(0xFFFF))
+    if (v & 0x8000) != 0 { << v - 65536 }
+    << v
+}
+
+fn win_drop_wndproc(hwnd c_ptr, msg u32, wp u64, lp i64) i64 {
+    unsafe {
+        b := dw_blob()
+        if int(msg) == 0x0084 {
+            wr_fn := ffi.read_ptr(b, DW_GET_WIN_RECT)
+            if !ffi.is_null(wr_fn) {
+                rc := ffi.calloc(16)
+                if !ffi.is_null(rc) {
+                    if hdw_get_win_rect(wr_fn, hwnd, rc) != i32(0) {
+                        lx := hdw_lp_low_i16(lp) - int(ffi.read_i32(rc, 0))
+                        ly := hdw_lp_high_i16(lp) - int(ffi.read_i32(rc, 4))
+                        ffi.free(rc)
+                        sc := hdw_dpi_scale(hwnd)
+                        pol := platform_win_ctrl_policy()
+                        h_lim := int(44.0 * sc + 0.5)
+                        r_lim := int(f64(win_ctrl_nchittest_right(&pol)) * sc + 0.5)
+                        if ly >= 0 && ly < h_lim && lx >= 0 && lx < r_lim {
+                            << 1
+                        }
+                    } else {
+                        ffi.free(rc)
+                    }
+                }
+            }
+        }
+        if int(msg) == 0x02E0 {
+            pos_fn := ffi.read_ptr(b, DW_SET_WIN_POS)
+            sug := c_ptr(lp)
+            if !ffi.is_null(pos_fn) && !ffi.is_null(sug) {
+                nx := ffi.read_i32(sug, 0)
+                ny := ffi.read_i32(sug, 4)
+                nw := ffi.read_i32(sug, 8) - nx
+                nh := ffi.read_i32(sug, 12) - ny
+                if nw > 100 && nh > 100 {
+                    _ := hdw_set_win_pos(pos_fn, hwnd, ffi.null(), nx, ny, nw, nh, u32(0x0014))
+                }
+            }
+            << 0
+        }
+        if int(msg) == 0x0233 {
+            hdrop := c_ptr(wp)
+            q_fn := ffi.read_ptr(b, DW_DRAG_QUERY)
+            f_fn := ffi.read_ptr(b, DW_DRAG_FINISH)
+            if !ffi.is_null(q_fn) && !ffi.is_null(f_fn) && !ffi.is_null(hdrop) {
+                cnt := int(hdw_drag_query(q_fn, hdrop, u32(0xFFFFFFFF), ffi.null(), u32(0)))
+                for i in 0:cnt {
+                    need := int(hdw_drag_query(q_fn, hdrop, u32(i), ffi.null(), u32(0)))
+                    if need > 0 && need < 32768 {
+                        buf := ffi.malloc((need + 1) * 2)
+                        if !ffi.is_null(buf) {
+                            got := int(hdw_drag_query(q_fn, hdrop, u32(i), buf, u32(need + 1)))
+                            path := win_drop_read_utf16(buf, got)
+                            ffi.free(buf)
+                            if path.len > 0 { host_drop_push_path(&path) }
+                        }
+                    }
+                }
+                hdw_drag_finish(f_fn, hdrop)
+            }
+            << 0
+        }
+        prev := ffi.read_ptr(b, DW_PREV_PROC)
+        call_fn := ffi.read_ptr(b, DW_CALL_WNDPROC)
+        if !ffi.is_null(prev) && !ffi.is_null(call_fn) {
+            << hdw_call_win_proc(call_fn, prev, hwnd, msg, wp, lp)
+        }
+        << 0
+    }
+}
+
+pub fn host_drop_pre_init() {}
+
+pub fn host_drop_attach() {
+    if !dw_ensure() { << }
+    unsafe {
+        b := dw_blob()
+        ffi.write_ptr(b, DW_FOUND_MATCH, ffi.null())
+        ffi.write_ptr(b, DW_FOUND_FIRST, ffi.null())
+        $hwnd := ffi.null()
+        get_act := ffi.read_ptr(b, DW_GET_ACTIVE)
+        if !ffi.is_null(get_act) { hwnd = hdw_get_active_win(get_act) }
+        if ffi.is_null(hwnd) {
+            get_tid := ffi.read_ptr(b, DW_GET_TID)
+            enm := ffi.read_ptr(b, DW_ENUM_THREAD)
+            if !ffi.is_null(get_tid) && !ffi.is_null(enm) {
+                tid := hdw_get_tid(get_tid)
+                _ := hdw_enum_thread_wins(enm, tid, c_callback(win_drop_enum_cb), b)
+                hwnd = ffi.read_ptr(b, DW_FOUND_MATCH)
+                if ffi.is_null(hwnd) { hwnd = ffi.read_ptr(b, DW_FOUND_FIRST) }
+            }
+        }
+        if ffi.is_null(hwnd) { << }
+        hdw_drag_accept(ffi.read_ptr(b, DW_DRAG_ACCEPT), hwnd, i32(1))
+        prev := hdw_set_win_long_ptr(ffi.read_ptr(b, DW_SET_WIN_LONG), hwnd, i32(-4), c_callback(win_drop_wndproc))
+        ffi.write_ptr(b, DW_HWND, hwnd)
+        ffi.write_ptr(b, DW_PREV_PROC, prev)
+    }
+}
+
+pub fn host_drop_detach() {
+    host_drop_clear_queue()
+    if !dw_ensure() { << }
+    unsafe {
+        b := dw_blob()
+        hwnd := ffi.read_ptr(b, DW_HWND)
+        prev := ffi.read_ptr(b, DW_PREV_PROC)
+        if !ffi.is_null(hwnd) {
+            if !ffi.is_null(prev) {
+                _ := hdw_set_win_long_ptr(ffi.read_ptr(b, DW_SET_WIN_LONG), hwnd, i32(-4), prev)
+            }
+            hdw_drag_accept(ffi.read_ptr(b, DW_DRAG_ACCEPT), hwnd, i32(0))
+        }
+        ffi.write_ptr(b, DW_HWND, ffi.null())
+        ffi.write_ptr(b, DW_PREV_PROC, ffi.null())
+    }
+}
+
+fn hdw_active_hwnd() c_ptr {
+    if !dw_ensure() { << ffi.null() }
+    unsafe {
+        b := dw_blob()
+        $hwnd := ffi.read_ptr(b, DW_HWND)
+        if ffi.is_null(hwnd) {
+            get_act := ffi.read_ptr(b, DW_GET_ACTIVE)
+            if !ffi.is_null(get_act) { hwnd = hdw_get_active_win(get_act) }
+        }
+        << hwnd
+    }
+}
+
+pub fn host_native_configure_window(w_px int, h_px int) {
+    hwnd := hdw_active_hwnd()
+    if ffi.is_null(hwnd) { << }
+    sc := hdw_dpi_scale(hwnd)
+    if sc <= 1.01 { << }
+    $pw := int(f64(w_px) * sc + 0.5)
+    $ph := int(f64(h_px) * sc + 0.5)
+    unsafe {
+        b := dw_blob()
+        pos_fn := ffi.read_ptr(b, DW_SET_WIN_POS)
+        if ffi.is_null(pos_fn) { << }
+        $px := 0
+        $py := 0
+        $flags := u32(0x0016)
+        mon_fn := ffi.read_ptr(b, DW_MON_FROM_WIN)
+        mi_fn := ffi.read_ptr(b, DW_GET_MON_INFO)
+        if !ffi.is_null(mon_fn) && !ffi.is_null(mi_fn) {
+            hmon := hdw_mon_from_win(mon_fn, hwnd, u32(2))
+            if !ffi.is_null(hmon) {
+                mi := ffi.calloc(40)
+                if !ffi.is_null(mi) {
+                    ffi.write_i32(mi, 0, i32(40))
+                    if hdw_get_mon_info(mi_fn, hmon, mi) != i32(0) {
+                        wl := int(ffi.read_i32(mi, 20))
+                        wt := int(ffi.read_i32(mi, 24))
+                        wr := int(ffi.read_i32(mi, 28))
+                        wb := int(ffi.read_i32(mi, 32))
+                        ww := wr - wl
+                        wh := wb - wt
+                        if ww > 200 && wh > 200 {
+                            if pw > ww - 40 { pw = ww - 40 }
+                            if ph > wh - 40 { ph = wh - 40 }
+                            px = wl + (ww - pw) / 2
+                            py = wt + (wh - ph) / 2
+                            flags = u32(0x0014)
+                        }
+                    }
+                    ffi.free(mi)
+                }
+            }
+        }
+        _ := hdw_set_win_pos(pos_fn, hwnd, ffi.null(), i32(px), i32(py), i32(pw), i32(ph), flags)
+    }
+}
+
+pub fn host_native_toggle_maximize_override(out_max $&bool) bool {
+    *out_max = false
+    hwnd := hdw_active_hwnd()
+    if ffi.is_null(hwnd) { << false }
+    unsafe {
+        b := dw_blob()
+        iz_fn := ffi.read_ptr(b, DW_IS_ZOOMED)
+        sw_fn := ffi.read_ptr(b, DW_SHOW_WIN)
+        if ffi.is_null(iz_fn) || ffi.is_null(sw_fn) { << false }
+        if hdw_is_zoomed(iz_fn, hwnd) != i32(0) {
+            _ := hdw_show_win(sw_fn, hwnd, i32(9))
+            *out_max = false
+        } else {
+            _ := hdw_show_win(sw_fn, hwnd, i32(3))
+            *out_max = true
+        }
+        << true
+    }
+}
+
+pub fn host_native_is_maximized_override(out_max $&bool) bool {
+    *out_max = false
+    hwnd := hdw_active_hwnd()
+    if ffi.is_null(hwnd) { << false }
+    unsafe {
+        iz_fn := ffi.read_ptr(dw_blob(), DW_IS_ZOOMED)
+        if ffi.is_null(iz_fn) { << false }
+        *out_max = hdw_is_zoomed(iz_fn, hwnd) != i32(0)
+        << true
+    }
+}
+
+pub fn host_native_set_always_on_top(on bool) bool {
+    hwnd := hdw_active_hwnd()
+    if ffi.is_null(hwnd) { << false }
+    unsafe {
+        pos_fn := ffi.read_ptr(dw_blob(), DW_SET_WIN_POS)
+        if ffi.is_null(pos_fn) { << false }
+        $after_i := -2
+        if on { after_i = -1 }
+        << hdw_set_win_pos(pos_fn, hwnd, c_ptr(after_i), i32(0), i32(0), i32(0), i32(0), u32(0x0013)) != i32(0)
+    }
+}

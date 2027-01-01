@@ -1,0 +1,35 @@
+@folio/platform
+$macos arm64
+
+#ffi
+
+@repr("C")
+struct FolioMacPoint {
+    x f64
+    y f64
+}
+
+@repr("C")
+struct FolioMacSize {
+    width f64
+    height f64
+}
+
+@repr("C")
+struct FolioMacRect {
+    origin FolioMacPoint
+    size FolioMacSize
+}
+
+extern "C" {
+    fn hd_msg_rect_0_a64(fp c_ptr, obj c_ptr, sel c_ptr) FolioMacRect = dynamic
+}
+
+fn dm_msg_rect_0(obj c_ptr, sel string) FolioMacRect {
+    unsafe {
+        if ffi.is_null(obj) {
+            << FolioMacRect{origin: FolioMacPoint{x: 0.0, y: 0.0}, size: FolioMacSize{width: 0.0, height: 0.0}}
+        }
+        << hd_msg_rect_0_a64(dm_ms(), obj, dm_sel(sel))
+    }
+}
