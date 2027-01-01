@@ -142,9 +142,9 @@ jobs:
           RPM="$(ls dist/staged/folio-*.rpm | head -n 1)"
           SETUP="$(ls dist/staged/Folio-*-${{ matrix.target }}-setup | head -n 1)"
           dpkg-deb --info "$DEB"
-          dpkg-deb --contents "$DEB" | grep -q "/usr/lib/folio/folio"
+          dpkg-deb --contents "$DEB" | grep -F "/usr/lib/folio/folio" >/dev/null
           rpm -qip "$RPM"
-          rpm -qlp "$RPM" | grep -q "/usr/lib/folio/folio"
+          rpm -qlp "$RPM" | grep -F "/usr/lib/folio/folio" >/dev/null
           sudo dpkg -i "$DEB"
           /usr/bin/folio --version
           sudo dpkg -r folio
