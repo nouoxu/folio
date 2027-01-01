@@ -504,7 +504,7 @@ def build_deb(out_dir: Path, target: str, version: str, stage_dir: Path, make_ar
             f"Architecture: {deb_arch}\n"
             f"Installed-Size: {installed_kb}\n"
             "Recommends: xu-assets\n"
-            "Maintainer: Xu Language Project <support@ripetap.com>\n"
+            "Maintainer: Xu Language Project <nouoxu@gmail.com>\n"
             "Homepage: https://folio.xulang.org\n"
             "Description: Pure-Xu File Explorer with Tags, Quick Look & FolioIdx\n"
             " Standalone file explorer with tags, structured search DSL, trigram\n"
@@ -605,7 +605,7 @@ def assemble_release(staged_dir: Path, out_dir: Path, tag: str, commit: str, rec
         f"- **Pinned Xu SDK**: `v{xu_ver}`",
         f"- **Source commit**: `{commit}`",
         f"- **Website**: https://folio.xulang.org",
-        f"- **Feedback Email**: `support@ripetap.com`", "",
+        f"- **Feedback Email**: `nouoxu@gmail.com`", "",
         "Shared fonts and system defaults are reused from `assets` (install the Xu App Store first, `xu-assets` on Debian/RPM, or let `setup.exe` download it automatically without admin rights).", "",
         "Linux packages include `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL/openSUSE), single-file zero-root `-setup` installer, and portable `.tar.gz` across `x64`, `arm64`, `riscv64`, and `loongarch64`.", "",
         "| File | SHA-256 |", "| --- | --- |",

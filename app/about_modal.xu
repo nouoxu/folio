@@ -5,7 +5,7 @@ plat #folio/platform
 rend #folio/render
 #time
 
-pub const SUPPORT_EMAIL = "support@ripetap.com"
+pub const SUPPORT_EMAIL = "nouoxu@gmail.com"
 pub const SPONSOR_KOFI_URL = "https://ko-fi.com/ripetap"
 
 fn is_zh_locale(loc &string) bool {

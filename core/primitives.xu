@@ -2,7 +2,7 @@
 
 #strings
 
-pub const FOLIO_VERSION = "0.1.0"
+pub const FOLIO_VERSION = "0.1.1"
 pub const FOLIO_BUNDLE_ID = "org.xulang.folio"
 pub const FOLIO_NAME = "Folio"
 pub const FOLIO_NAME_ZH = "归藏"

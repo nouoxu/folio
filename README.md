@@ -18,7 +18,7 @@ Minimalist pure-Xu cross-platform file explorer with first-class **Tags**, struc
 - **Rich Media Preview & `Space` Quick Look**:
   - Images (`PNG`, `JPEG`, `GIF`, `WebP`, `BMP`, `SVG`), audio waveforms & playback (`WAV`, `MP3`, `FLAC`, `OGG`, `M4A`), video keyframes & timeline (`MP4`, `MOV`, `WebM`, `MKV`, `AVI`), archives (`ZIP`, `TAR`, `TAR.GZ`), PDF metadata, and syntax-highlighted code.
 - **Minimalist Desktop UI & Unified About**:
-  - Clean layout with top-left brand Logo and top-right About modal (`support@ripetap.com`, WeChat Sponsor QR for CN, [Ko-fi](https://ko-fi.com/ripetap) internationally).
+  - Clean layout with top-left brand Logo and top-right About modal (`nouoxu@gmail.com`, WeChat Sponsor QR for CN, [Ko-fi](https://ko-fi.com/ripetap) internationally).
 - **Shared Assets & Unified System Config**: inherits fonts and `system.xun` settings from [`assets`](https://github.com/nouoxu/assets) (`xu-assets` on Debian/RPM) and launches `assets --settings` directly from the titlebar or `Cmd+,`.
 - **Cross-Platform Installers**: macOS (`.dmg`/`.pkg`/`-app.tar.gz`), Windows per-user non-admin (`-setup.exe`/`.zip`), Linux (`.deb`, `.rpm`, single-file zero-root `-setup`, `.tar.gz` across `x64`/`arm64`/`riscv64`/`loongarch64`), and XUOS (`.xex`).
 
