@@ -157,7 +157,9 @@ pub fn (a $&FolioApp) handle_wheel(delta_y int) bool {
     lay := compute_layout(a)
     if a.cur_tab().view_mode == core.VIEW_GRID {
         cols := core.max_i(1, (lay.main_pane.w - 24) / (124 + 12))
-        max_sc := core.max_i(0, a.rows.len - cols)
+        vis_rows := core.max_i(1, (lay.main_pane.h - 24) / (112 + 12))
+        total_rows := (a.rows.len + cols - 1) / cols
+        max_sc := core.max_i(0, (total_rows - vis_rows) * cols)
         t := a.cur_tab_mut()
         t.scroll = core.clamp_i(t.scroll - delta_y * cols, 0, max_sc)
         a.needs_full_redraw = true

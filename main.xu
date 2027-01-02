@@ -11,6 +11,24 @@ store #folio/store
 #strings
 #time
 
+fn read_ev_i32(buf &string, off int) int {
+    $v := (buf[off] & 255) |
+          ((buf[off + 1] & 255) << 8) |
+          ((buf[off + 2] & 255) << 16) |
+          ((buf[off + 3] & 255) << 24)
+    if (v & 0x80000000) != 0 { v = v - 0x100000000 }
+    << v
+}
+
+fn read_ev_i32_u8(buf &[256]u8, off int) int {
+    $v := int(buf[off]) |
+          (int(buf[off + 1]) << 8) |
+          (int(buf[off + 2]) << 16) |
+          (int(buf[off + 3]) << 24)
+    if (v & 0x80000000) != 0 { v = v - 0x100000000 }
+    << v
+}
+
 fn print_help() {
     println("Folio (归藏) v" + core.FOLIO_VERSION + " — Pure-Xu File Explorer with Tags & FolioIdx Search Engine")
     println("Usage:")
@@ -185,7 +203,7 @@ fn run_xuos_mode() int {
             ek := int(ibuf[off]) | (int(ibuf[off + 1]) << 8)
             ex := int(ibuf[off + 4]) | (int(ibuf[off + 5]) << 8)
             ey := int(ibuf[off + 8]) | (int(ibuf[off + 9]) << 8)
-            ev := int(ibuf[off + 12]) | (int(ibuf[off + 13]) << 8) | (int(ibuf[off + 14]) << 16) | (int(ibuf[off + 15]) << 24)
+            ev := read_ev_i32_u8(&ibuf, off + 12)
             off += 16
             if ek == 1 {
                 if st.handle_pointer_move(ex, ey, ev & 7) { dirty = true }
@@ -370,10 +388,10 @@ fn run_hosted_gui(start_dir string, db_path string, theme_ov string, loc_ov stri
         if evs.len >= 16 {
             $pos := 0
             while pos + 16 <= evs.len {
-                kind := (evs[pos] & 255) | ((evs[pos + 1] & 255) << 8)
-                x := (evs[pos + 4] & 255) | ((evs[pos + 5] & 255) << 8)
-                y := (evs[pos + 8] & 255) | ((evs[pos + 9] & 255) << 8)
-                val := (evs[pos + 12] & 255) | ((evs[pos + 13] & 255) << 8) | ((evs[pos + 14] & 255) << 16) | ((evs[pos + 15] & 255) << 24)
+                kind := read_ev_i32(&evs, pos)
+                x := read_ev_i32(&evs, pos + 4)
+                y := read_ev_i32(&evs, pos + 8)
+                val := read_ev_i32(&evs, pos + 12)
                 if kind == 1 {
                     st.drag_mods = (val >> 16) & 0xFF
                     if st.handle_pointer_move(x, y, val & 7) { dirty = true }

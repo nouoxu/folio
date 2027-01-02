@@ -93,6 +93,67 @@ fn main() int {
         <<< 1
     }
 
-    println("PASS: app_test (i18n invariants + 3-layer config cascade + shared assets + touch popover)")
+    // 5. Wheel scrolling (list view, grid view, and signed 32-bit LE decoding round-trip)
+    $rows60 := []app.FileRow{}
+    for ri in 0:60 {
+        nm := "file_" + str(ri) + ".txt"
+        rows60.push(app.FileRow{
+            path: "/tmp/" + nm, parent_dir: "/tmp", name: nm, ext: "txt",
+            kind: core.KIND_DOC, is_dir: false, size: 128, mtime_ns: 0,
+            mode: 420, ino: ri + 1, tag_ids: []int{}, match_starts: []int{},
+            match_lens: []int{}, score: 0, content_line: 0, content_snippet: ""
+        })
+    }
+    fa.rows = rows60
+    t_list := fa.cur_tab_mut()
+    t_list.view_mode = core.VIEW_LIST
+    t_list.scroll = 0
+    lay_list := app.compute_layout(&fa)
+    list_max := core.max_i(0, fa.rows.len - lay_list.list_vis_rows)
+    if list_max <= 0 {
+        eprintln("FAIL: expected scrollable list range for 60 rows")
+        <<< 1
+    }
+    _ := fa.handle_wheel(-1)
+    assert_eq_i(fa.cur_tab().scroll, 2, "list scroll down by -1 advances 2 rows")
+    _ := fa.handle_wheel(-100)
+    assert_eq_i(fa.cur_tab().scroll, list_max, "list scroll down clamps to max_sc")
+    _ := fa.handle_wheel(100)
+    assert_eq_i(fa.cur_tab().scroll, 0, "list scroll up clamps to 0")
+
+    t_grid := fa.cur_tab_mut()
+    t_grid.view_mode = core.VIEW_GRID
+    t_grid.scroll = 0
+    lay_grid := app.compute_layout(&fa)
+    gcols := core.max_i(1, (lay_grid.main_pane.w - 24) / (124 + 12))
+    gvis := core.max_i(1, (lay_grid.main_pane.h - 24) / (112 + 12))
+    gtotal := (fa.rows.len + gcols - 1) / gcols
+    gmax := core.max_i(0, (gtotal - gvis) * gcols)
+    if gmax <= 0 {
+        eprintln("FAIL: expected scrollable grid range for 60 rows")
+        <<< 1
+    }
+    _ := fa.handle_wheel(-1)
+    assert_eq_i(fa.cur_tab().scroll, gcols, "grid scroll down by -1 advances one grid row")
+    _ := fa.handle_wheel(-100)
+    assert_eq_i(fa.cur_tab().scroll, gmax, "grid scroll down clamps to (total_rows - vis_rows) * cols")
+    _ := fa.handle_wheel(100)
+    assert_eq_i(fa.cur_tab().scroll, 0, "grid scroll up clamps to 0")
+
+    // Verify 32-bit two's-complement LE encode/decode round-trip (matches folio/main.xu read_ev_i32)
+    samples := [-1, -12, 0, 5]
+    for si in 0:samples.len {
+        sv := samples[si]
+        $eb := ""
+        eb.push_byte(sv & 255)
+        eb.push_byte((sv >> 8) & 255)
+        eb.push_byte((sv >> 16) & 255)
+        eb.push_byte((sv >> 24) & 255)
+        $dec := (eb[0] & 255) | ((eb[1] & 255) << 8) | ((eb[2] & 255) << 16) | ((eb[3] & 255) << 24)
+        if (dec & 0x80000000) != 0 { dec = dec - 0x100000000 }
+        assert_eq_i(dec, sv, "signed i32 LE wheel round-trip")
+    }
+
+    println("PASS: app_test (i18n invariants + 3-layer config cascade + shared assets + touch popover + wheel scroll)")
     << 0
 }

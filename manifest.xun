@@ -1,5 +1,5 @@
 id = "org.xulang.folio"
-version = "0.1.4"
+version = "0.1.5"
 name = "Folio"
 name.zh-CN = "归藏"
 name.ja-JP = "Folio"
