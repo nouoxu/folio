@@ -489,6 +489,18 @@ pub fn fs_open_system(path &string) bool {
     << false
 }
 
+pub fn fs_open_in_editor(path &string, editor_bin &string) bool {
+    _ := path
+    _ := editor_bin
+    << false
+}
+
+pub fn fs_open_in_terminal_with(dir &string, term_bin &string) bool {
+    _ := dir
+    _ := term_bin
+    << false
+}
+
 pub fn fs_open_in_terminal(dir &string) bool {
     _ := dir
     << false

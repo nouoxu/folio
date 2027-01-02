@@ -233,6 +233,11 @@ pub fn platform_system_config_path() string {
 
 pub fn platform_load_config() core.FolioConfig {
     $cfg := core.config_default()
+    app_raw := try_read(platform_active_config_path(), "")
+    if app_raw.len > 0 {
+        cfg = core.parse_config_xun(&app_raw)
+    }
+    // assets/system.xun strictly wins for unified keys (locale, theme, font_size, default apps)
     if xu_target_os() == PLAT_XUOS {
         etc_sys := try_read("/etc/xu/system.xun", "")
         if etc_sys.len > 0 { core.apply_system_config_xun($&cfg, &etc_sys) }
@@ -241,12 +246,6 @@ pub fn platform_load_config() core.FolioConfig {
     } else {
         sys_raw := try_read(platform_system_config_path(), "")
         if sys_raw.len > 0 { core.apply_system_config_xun($&cfg, &sys_raw) }
-    }
-    app_raw := try_read(platform_active_config_path(), "")
-    if app_raw.len > 0 {
-        $app_cfg := core.parse_config_xun(&app_raw)
-        if app_cfg.locale.len == 0 { app_cfg.locale = cfg.locale + "" }
-        << app_cfg
     }
     << cfg
 }

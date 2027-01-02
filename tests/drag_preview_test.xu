@@ -10,6 +10,7 @@ plat #folio/platform
 #media/video
 #media/wav
 #os
+#strings
 
 struct T {
     pass int
@@ -126,6 +127,35 @@ fn main() int {
     zbytes := zw.bytes()
     pv_z := app.decode_archive_preview_bytes(&zbytes, &"zip")
     t.check(pv_z.kind == app.PREV_ARCHIVE && pv_z.archive_count == 2, "ZIP archive preview lists 2 entries")
+
+    // 10. Favorites pin, dedup, reorder, remove, reset & external drop pin
+    prev_favs := st.favorites.len
+    pin_dir := base + "/dst_dir"
+    t.check(st.pin_favorite_dir(&pin_dir, 1), "pin_favorite_dir pins dst_dir at slot 1")
+    t.check(st.favorites.len == prev_favs + 1 && plat.plat_norm_path(&st.favorites[1].path) == plat.plat_norm_path(&pin_dir), "pinned folder sits at slot 1")
+    t.check(st.pin_favorite_dir(&pin_dir, 1) && st.favorites.len == prev_favs + 1, "duplicate pin does not add duplicate row")
+    t.check(st.move_favorite(1, 0) && plat.plat_norm_path(&st.favorites[0].path) == plat.plat_norm_path(&pin_dir), "move_favorite reorders to slot 0")
+    t.check(st.remove_favorite_at(0) && st.favorites.len == prev_favs, "remove_favorite_at removes pinned row")
+    // External OS drop of a directory onto sidebar Favorites pins instead of copying
+    ext_dirs := [base + "/ext_dir"]
+    t.check(st.handle_external_os_drop(&ext_dirs, 60, 120), "external OS drop on Favorites returns true")
+    t.check(st.favorites.len == prev_favs + 1 && !plat.fs_exists(&(base + "/src_dir/ext_dir")), "external OS drop pinned folder without copying into cwd")
+    st.reset_default_favorites()
+    t.check(!st.cfg.favorites_custom, "reset_default_favorites clears favorites_custom")
+
+    // 11. Business config serialize omits unified keys and round-trips favorites
+    $fc := core.config_default()
+    fc.theme_name = "paper-light"
+    fc.locale = "ja-JP"
+    fc.font_size = 19
+    fc.favorites_custom = true
+    fc.favorites = ["/tmp/alpha", "/tmp/beta,gamma"]
+    ser := core.serialize_config_xun(&fc)
+    t.check(!core.starts_with(&ser, "theme") && core.index_of_byte(&ser, 61, 0) >= 0, "serialized folio config formatted")
+    t.check(strings.contains(&ser, "favorite = \"/tmp/alpha\"") && strings.contains(&ser, "favorite = \"/tmp/beta,gamma\""), "serialize emits repeatable favorite lines")
+    t.check(!strings.contains(&ser, "\ntheme =") && !strings.contains(&ser, "\nlocale =") && !strings.contains(&ser, "\nfont_size ="), "serialize omits unified theme/locale/font_size keys")
+    fc2 := core.parse_config_xun(&ser)
+    t.check(fc2.favorites_custom && fc2.favorites.len == 2 && fc2.favorites[1] == "/tmp/beta,gamma", "parse_config_xun round-trips favorites with commas")
 
     _ := plat.fs_remove_all(&base)
     println("drag_preview_test: pass=" + str(t.pass) + " fail=" + str(t.fail))

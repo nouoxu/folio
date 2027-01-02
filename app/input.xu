@@ -46,7 +46,7 @@ pub fn (a $&FolioApp) handle_pointer_move(mx int, my int, buttons int) bool {
             << true
         }
     }
-    if (buttons & 1) != 0 && a.drag_paths.len > 0 {
+    if (buttons & 1) != 0 && (a.drag_paths.len > 0 || a.drag_fav_idx >= 0) {
         ddx := mx - a.drag_x0
         ddy := my - a.drag_y0
         if !a.drag_active && ddx * ddx + ddy * ddy >= 36 {
@@ -61,6 +61,7 @@ pub fn (a $&FolioApp) handle_pointer_move(mx int, my int, buttons int) bool {
         }
     } else if a.drag_active && (buttons & 1) == 0 {
         a.drag_active = false
+        a.drag_fav_idx = -1
         a.drag_src = ""
         a.drag_paths = []string{}
         a.clear_drag_target()
@@ -85,6 +86,14 @@ pub fn (a $&FolioApp) handle_pointer_up(mx int, my int) bool {
     a.drag_tab_idx = -1
     if a.drag_active {
         << a.finish_drag_drop(mx, my, a.drag_mods)
+    }
+    if a.drag_fav_idx >= 0 {
+        fi := a.drag_fav_idx
+        a.drag_fav_idx = -1
+        if fi >= 0 && fi < a.favorites.len {
+            a.navigate_to_dir(a.favorites[fi].path + "", true)
+            << true
+        }
     }
     if a.drag_collapse_on_up && a.drag_src.len > 0 {
         ds := a.drag_src + ""
@@ -129,6 +138,16 @@ pub fn (a $&FolioApp) handle_wheel(delta_y int) bool {
 
 pub fn (a $&FolioApp) handle_right_click(mx int, my int) bool {
     lay := compute_layout(a)
+    if lay.sidebar.w > 0 && mx < lay.sidebar.w && my >= lay.sidebar.y && my < lay.sidebar.y + lay.sidebar.h && !plat.platform_is_xuos() {
+        $cy := lay.sidebar.y + 32
+        for fi in 0:a.favorites.len {
+            if my >= cy && my < cy + 27 {
+                a.open_fav_context_menu(mx, my, fi)
+                << true
+            }
+            cy += 27
+        }
+    }
     ri := hit_test_row_or_card(a, &lay, mx, my)
     if ri >= 0 && ri < a.rows.len {
         rp := a.rows[ri].path + ""
@@ -140,6 +159,10 @@ pub fn (a $&FolioApp) handle_right_click(mx int, my int) bool {
         }
         a.refresh_glance()
         a.open_context_menu(mx, my, rp)
+        << true
+    }
+    if core.rect_contains(lay.main_pane.x, lay.main_pane.y, lay.main_pane.w, lay.main_pane.h, mx, my) {
+        a.open_blank_context_menu(mx, my)
         << true
     }
     << false
@@ -272,7 +295,11 @@ pub fn (a $&FolioApp) handle_pointer_down(mx int, my int, mods int) bool {
             << true
         }
         if core.rect_contains(thm_x, 7, 28, 26, mx, my) {
-            a.toggle_dark_light()
+            if plat.platform_open_system_settings() {
+                a.set_toast("Opened Xu System Settings (assets)", int(time.now() / 1000000))
+            } else {
+                a.set_toast("Run: assets --settings", int(time.now() / 1000000))
+            }
             << true
         }
         if core.rect_contains(insp_x, 7, 28, 26, mx, my) {
@@ -409,7 +436,10 @@ pub fn (a $&FolioApp) handle_pointer_down(mx int, my int, mods int) bool {
                     t.active_tag_ids = []int{}
                     a.reload_view()
                 } else {
-                    a.navigate_to_dir(a.favorites[fi].path + "", true)
+                    a.drag_fav_idx = fi
+                    a.drag_x0 = mx
+                    a.drag_y0 = my
+                    a.drag_active = false
                 }
                 << true
             }

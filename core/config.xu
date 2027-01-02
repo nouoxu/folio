@@ -17,6 +17,10 @@ pub struct FolioConfig {
     pub max_content_scan_bytes int
     pub ignore_dirs []string
     pub indexed_roots []string
+    pub favorites []string
+    pub favorites_custom bool
+    pub default_editor string
+    pub default_terminal string
 }
 
 pub fn default_ignore_dirs() []string {
@@ -35,7 +39,11 @@ pub fn config_default() FolioConfig {
         watch_enabled: true,
         max_content_scan_bytes: 2097152,
         ignore_dirs: default_ignore_dirs(),
-        indexed_roots: []string{}
+        indexed_roots: []string{},
+        favorites: []string{},
+        favorites_custom: false,
+        default_editor: "forge",
+        default_terminal: "prompt"
     }
 }
 
@@ -67,6 +75,18 @@ pub fn parse_config_xun(raw &string) FolioConfig {
             }
         } else if k == "indexed_roots" {
             cfg.indexed_roots = split_csv_trim(&v)
+        } else if k == "favorites_custom" {
+            cfg.favorites_custom = parse_bool_val(&vl, false)
+        } else if k == "favorite" {
+            fv := strings.trim_space(&v)
+            if fv.len > 0 {
+                $dup := false
+                for fi in 0:cfg.favorites.len {
+                    if cfg.favorites[fi] == fv { dup = true }
+                }
+                if !dup { cfg.favorites.push(fv) }
+                cfg.favorites_custom = true
+            }
         }
     }
     << cfg
@@ -81,26 +101,27 @@ pub fn apply_system_config_xun(cfg $&FolioConfig, raw &string) {
         if !split_kv_line(&lines[i], $&k, $&v) { -> }
         vl := to_lower_ascii(&v)
         if k == "theme" {
-            if vl == "light" { cfg.theme_name = "light" }
+            if vl == "light" { cfg.theme_name = "paper-light" }
             else if vl == "dark" { cfg.theme_name = "obsidian-dark" }
         } else if k == "locale" && v.len >= 2 {
             cfg.locale = v
         } else if k == "font_size" {
             cfg.font_size = clamp_i(parse_int_def(&v, cfg.font_size), 10, 24)
+        } else if k == "default_editor" && v.len > 0 {
+            cfg.default_editor = v
+        } else if k == "default_terminal" && v.len > 0 {
+            cfg.default_terminal = v
         }
     }
 }
 
 pub fn serialize_config_xun(cfg &FolioConfig) string {
     $sb := strings.builder()
-    sb.write_str("# Folio (归藏) User Configuration\n")
-    sb.write_str("theme = \"" + cfg.theme_name + "\"\n")
-    sb.write_str("font_size = " + str(cfg.font_size) + "\n")
+    sb.write_str("# Folio (归藏) Business Configuration (theme/locale/font managed by assets/system.xun)\n")
     sb.write_str("view_mode = \"" + sel_s(cfg.view_mode == VIEW_GRID, "grid", "list") + "\"\n")
     sb.write_str("show_hidden = " + sel_s(cfg.show_hidden, "true", "false") + "\n")
     sb.write_str("show_sidebar = " + sel_s(cfg.show_sidebar, "true", "false") + "\n")
     sb.write_str("show_inspector = " + sel_s(cfg.show_inspector, "true", "false") + "\n")
-    sb.write_str("locale = \"" + cfg.locale + "\"\n")
     sb.write_str("watch_enabled = " + sel_s(cfg.watch_enabled, "true", "false") + "\n")
     sb.write_str("max_content_scan_bytes = " + str(cfg.max_content_scan_bytes) + "\n")
     $ig := ""
@@ -115,5 +136,13 @@ pub fn serialize_config_xun(cfg &FolioConfig) string {
         rt = rt + cfg.indexed_roots[i]
     }
     sb.write_str("indexed_roots = \"" + rt + "\"\n")
+    sb.write_str("favorites_custom = " + sel_s(cfg.favorites_custom, "true", "false") + "\n")
+    if cfg.favorites_custom {
+        for fi in 0:cfg.favorites.len {
+            if cfg.favorites[fi].len > 0 {
+                sb.write_str("favorite = \"" + cfg.favorites[fi] + "\"\n")
+            }
+        }
+    }
     << sb.text()
 }

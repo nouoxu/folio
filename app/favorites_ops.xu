@@ -1,0 +1,167 @@
+@folio/app
+
+core #folio/core
+fi18n #folio/i18n
+plat #folio/platform
+#time
+
+fn default_fav_meta(raw_path &string, loc &string, out_lbl $&string, out_icon $&int) bool {
+    defaults := plat.platform_favorite_dirs()
+    norm := plat.plat_norm_path(raw_path)
+    keys := ["folio.fav_home", "folio.fav_desktop", "folio.fav_docs", "folio.fav_downloads"]
+    icons := [0xEA03, 0xE9C6, 0xE9BC, 0xE9C7]
+    for i in 0:defaults.len {
+        dp := plat.plat_norm_path(&defaults[i].path)
+        if norm == dp {
+            $k := "folio.fav_home"
+            if defaults[i].label == "Desktop" { k = keys[1] }
+            else if defaults[i].label == "Documents" { k = keys[2] }
+            else if defaults[i].label == "Downloads" { k = keys[3] }
+            $ic := icons[0]
+            if defaults[i].label == "Desktop" { ic = icons[1] }
+            else if defaults[i].label == "Documents" { ic = icons[2] }
+            else if defaults[i].label == "Downloads" { ic = icons[3] }
+            *out_lbl = fi18n.tr_loc_str(loc, k)
+            *out_icon = ic
+            << true
+        }
+    }
+    << false
+}
+
+pub fn build_favorites_for_app(cfg &core.FolioConfig, loc &string) []plat.FavoriteDir {
+    $out := []plat.FavoriteDir{}
+    if plat.platform_is_xuos() {
+        << plat.platform_favorite_dirs()
+    }
+    if cfg.favorites_custom {
+        for i in 0:cfg.favorites.len {
+            norm := plat.plat_norm_path(&cfg.favorites[i])
+            if norm.len == 0 { -> }
+            $lbl := plat.plat_basename(&norm)
+            $ic := 0xE9C7
+            _ := default_fav_meta(&norm, loc, $&lbl, $&ic)
+            out.push(plat.FavoriteDir{label: lbl, path: norm, icon_cp: ic})
+        }
+        << out
+    }
+    defaults := plat.platform_favorite_dirs()
+    for i in 0:defaults.len {
+        norm := plat.plat_norm_path(&defaults[i].path)
+        $lbl := defaults[i].label + ""
+        $ic := defaults[i].icon_cp
+        _ := default_fav_meta(&norm, loc, $&lbl, $&ic)
+        out.push(plat.FavoriteDir{label: lbl, path: norm, icon_cp: ic})
+    }
+    << out
+}
+
+pub fn (a $&FolioApp) sync_favorites_to_config() {
+    $paths := []string{}
+    for i in 0:a.favorites.len {
+        paths.push(a.favorites[i].path + "")
+    }
+    a.cfg.favorites = paths
+    a.cfg.favorites_custom = true
+    _ := plat.platform_save_config(&a.cfg)
+}
+
+pub fn (a $&FolioApp) pin_favorite_dir(raw_path &string, insert_idx int) bool {
+    if plat.platform_is_xuos() { << false }
+    norm := plat.plat_norm_path(raw_path)
+    if norm.len == 0 || !plat.fs_is_dir(&norm) { << false }
+    $existing := -1
+    for i in 0:a.favorites.len {
+        if plat.plat_norm_path(&a.favorites[i].path) == norm {
+            existing = i
+            <-
+        }
+    }
+    now_ms := int(time.now() / 1000000)
+    if existing >= 0 {
+        if insert_idx >= 0 && insert_idx != existing && insert_idx != existing + 1 {
+            _ := a.move_favorite(existing, insert_idx)
+        } else {
+            a.set_toast(core.sel_s(a.loc == "zh-CN", "已在常用位置: ", "Already pinned: ") + a.favorites[existing].label, now_ms)
+        }
+        a.needs_full_redraw = true
+        << true
+    }
+    $lbl := plat.plat_basename(&norm)
+    $ic := 0xE9C7
+    _ := default_fav_meta(&norm, &a.loc, $&lbl, $&ic)
+    $slot := insert_idx
+    if slot < 0 || slot > a.favorites.len { slot = a.favorites.len }
+    $next := []plat.FavoriteDir{}
+    $inserted := false
+    for i in 0:a.favorites.len {
+        if i == slot {
+            next.push(plat.FavoriteDir{label: lbl + "", path: norm + "", icon_cp: ic})
+            inserted = true
+        }
+        next.push(plat.FavoriteDir{label: a.favorites[i].label + "", path: a.favorites[i].path + "", icon_cp: a.favorites[i].icon_cp})
+    }
+    if !inserted {
+        next.push(plat.FavoriteDir{label: lbl + "", path: norm + "", icon_cp: ic})
+    }
+    a.favorites = next
+    a.sync_favorites_to_config()
+    a.set_toast(tr(a, "folio.pin_fav") + ": " + lbl, now_ms)
+    a.needs_full_redraw = true
+    << true
+}
+
+pub fn (a $&FolioApp) remove_favorite_at(idx int) bool {
+    if plat.platform_is_xuos() || idx < 0 || idx >= a.favorites.len { << false }
+    rem_lbl := a.favorites[idx].label + ""
+    $next := []plat.FavoriteDir{}
+    for i in 0:a.favorites.len {
+        if i != idx {
+            next.push(plat.FavoriteDir{label: a.favorites[i].label + "", path: a.favorites[i].path + "", icon_cp: a.favorites[i].icon_cp})
+        }
+    }
+    a.favorites = next
+    a.sync_favorites_to_config()
+    a.set_toast(tr(a, "folio.unpin_fav") + ": " + rem_lbl, int(time.now() / 1000000))
+    a.needs_full_redraw = true
+    << true
+}
+
+pub fn (a $&FolioApp) move_favorite(from_idx int, to_slot int) bool {
+    if plat.platform_is_xuos() || from_idx < 0 || from_idx >= a.favorites.len { << false }
+    $dst := core.clamp_i(to_slot, 0, a.favorites.len)
+    if dst == from_idx || dst == from_idx + 1 { << false }
+    mv_lbl := a.favorites[from_idx].label + ""
+    mv_path := a.favorites[from_idx].path + ""
+    mv_ic := a.favorites[from_idx].icon_cp
+    $next := []plat.FavoriteDir{}
+    for i in 0:a.favorites.len {
+        if i == dst {
+            next.push(plat.FavoriteDir{label: mv_lbl + "", path: mv_path + "", icon_cp: mv_ic})
+        }
+        if i != from_idx {
+            next.push(plat.FavoriteDir{
+                label: a.favorites[i].label + "",
+                path: a.favorites[i].path + "",
+                icon_cp: a.favorites[i].icon_cp
+            })
+        }
+    }
+    if dst == a.favorites.len {
+        next.push(plat.FavoriteDir{label: mv_lbl + "", path: mv_path + "", icon_cp: mv_ic})
+    }
+    a.favorites = next
+    a.sync_favorites_to_config()
+    a.needs_full_redraw = true
+    << true
+}
+
+pub fn (a $&FolioApp) reset_default_favorites() {
+    if plat.platform_is_xuos() { << }
+    a.cfg.favorites = []string{}
+    a.cfg.favorites_custom = false
+    _ := plat.platform_save_config(&a.cfg)
+    a.favorites = build_favorites_for_app(&a.cfg, &a.loc)
+    a.set_toast(tr(a, "folio.reset_favs"), int(time.now() / 1000000))
+    a.needs_full_redraw = true
+}

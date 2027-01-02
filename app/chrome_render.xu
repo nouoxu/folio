@@ -251,7 +251,7 @@ pub fn render_titlebar(app $&FolioApp, lay &FolioLayout, raster $&plat.SwRaster,
     }
 
     draw_icon_btn(raster, fonts, th, insp_x, 7, 28, 26, 6, rend.XI_EYE, core.sel_i(app.cfg.show_inspector, th.accent_rgb, th.muted_rgb), core.rect_contains(insp_x, 7, 28, 26, app.hover_x, app.hover_y), app.cfg.show_inspector)
-    draw_icon_btn(raster, fonts, th, thm_x, 7, 28, 26, 6, core.sel_i(th.is_dark, rend.XI_THEME_DARK, rend.XI_THEME_LIGHT), th.muted_rgb, core.rect_contains(thm_x, 7, 28, 26, app.hover_x, app.hover_y), false)
+    draw_icon_btn(raster, fonts, th, thm_x, 7, 28, 26, 6, rend.XI_SETTINGS, th.muted_rgb, core.rect_contains(thm_x, 7, 28, 26, app.hover_x, app.hover_y), false)
     draw_icon_btn(raster, fonts, th, abt_x, 7, 28, 26, 6, rend.XI_INFO, core.sel_i(app.modal == MODAL_ABOUT || app.modal == MODAL_SPONSOR, th.accent_rgb, th.muted_rgb), core.rect_contains(abt_x, 7, 28, 26, app.hover_x, app.hover_y), app.modal == MODAL_ABOUT || app.modal == MODAL_SPONSOR)
 }
 

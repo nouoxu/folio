@@ -38,6 +38,8 @@ pub const DROP_TAG = 3
 pub const DROP_VOLUME = 4
 pub const DROP_BREADCRUMB = 5
 pub const DROP_TAB = 6
+pub const DROP_FAV_PIN = 7
+pub const DROP_FAV_REORDER = 8
 
 pub const UNDO_MOVE = 1
 pub const UNDO_RENAME = 2
@@ -163,6 +165,7 @@ pub struct FolioApp {
     pub ctx_y int
     pub ctx_items []CtxMenuItem
     pub ctx_target string
+    pub ctx_fav_idx int
 
     pub clipboard_paths []string
     pub clipboard_cut bool
@@ -184,6 +187,7 @@ pub struct FolioApp {
     pub drag_target_path string
     pub drag_target_tag_id int
     pub drag_tab_idx int
+    pub drag_fav_idx int
     pub drag_collapse_on_up bool
     pub ext_drop_hover bool
     pub undo_stack []UndoOp
@@ -289,7 +293,7 @@ pub fn app_new(w int, h int, cfg core.FolioConfig, initial_dir string, db_path s
     } else {
         eng.load_from_db_fast($&db_mut)
     }
-    favs := plat.platform_favorite_dirs()
+    favs := build_favorites_for_app(&cfg, &loc)
     vols := plat.fs_list_volumes()
     start_dir := core.sel_s(initial_dir.len > 0, initial_dir + "", plat.platform_initial_cwd())
     tab0 := new_tab_for_dir(1, start_dir, cfg.view_mode)
@@ -304,7 +308,7 @@ pub fn app_new(w int, h int, cfg core.FolioConfig, initial_dir string, db_path s
         search_focused: false, modal: MODAL_NONE,
         modal_input: "", modal_target: "", modal_tag_id: 0, modal_color_idx: 4,
         locator_query: "", locator_hits: []idx.SearchHit{}, locator_sel: 0, locator_scroll: 0, locator_us: 0,
-        ctx_open: false, ctx_x: 0, ctx_y: 0, ctx_items: []CtxMenuItem{}, ctx_target: "",
+        ctx_open: false, ctx_x: 0, ctx_y: 0, ctx_items: []CtxMenuItem{}, ctx_target: "", ctx_fav_idx: -1,
         clipboard_paths: []string{}, clipboard_cut: false,
         toast_msg: "", toast_until_ms: 0,
         last_click_idx: -1, last_click_ms: 0,
@@ -313,7 +317,7 @@ pub fn app_new(w int, h int, cfg core.FolioConfig, initial_dir string, db_path s
         drag_copy_mode: false, drag_mods: 0,
         drag_target_kind: DROP_NONE, drag_target_idx: -1,
         drag_target_label: "", drag_target_path: "", drag_target_tag_id: 0,
-        drag_tab_idx: -1, drag_collapse_on_up: false, ext_drop_hover: false,
+        drag_tab_idx: -1, drag_fav_idx: -1, drag_collapse_on_up: false, ext_drop_hover: false,
         undo_stack: []UndoOp{}, bc_segs: []BreadcrumbSeg{},
         hover_x: -1, hover_y: -1,
         needs_full_redraw: true, request_exit: false,

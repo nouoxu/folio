@@ -24,7 +24,9 @@ pub fn render_sidebar(app &FolioApp, lay &FolioLayout, raster $&plat.SwRaster, f
     _ := fonts.draw_ui_text_cy(raster, x + 14, cy, 20, 10.6, th.muted_rgb, 210, true, &fav_hdr, x + 10, cy, x + w - 10, cy + 20)
     cy += 22
 
-    for fi in 0:app.favorites.len {
+    fav_y0 := cy
+    fav_shown := core.min_i(app.favorites.len, 10)
+    for fi in 0:fav_shown {
         fav := &app.favorites[fi]
         $active := false
         if is_xuos {
@@ -32,6 +34,7 @@ pub fn render_sidebar(app &FolioApp, lay &FolioLayout, raster $&plat.SwRaster, f
         } else {
             active = t.mode == TAB_MODE_DIR && t.cwd == fav.path
         }
+        exists_ok := is_xuos || plat.fs_is_dir(&fav.path)
         hov := core.rect_contains(x + 8, cy, w - 16, 26, app.hover_x, app.hover_y)
         is_drop_f := (app.drag_active || app.ext_drop_hover) && app.drag_target_kind == DROP_FAVORITE && app.drag_target_idx == fi
         can_drop := is_xuos && app.drag_active && fi == 3 && xuos_vol_tag(&app.drag_src) != 1
@@ -46,10 +49,26 @@ pub fn render_sidebar(app &FolioApp, lay &FolioLayout, raster $&plat.SwRaster, f
             raster.fill_rounded_rect(x + 8, cy, w - 16, 26, 6, core.blend_rgb(th.fg_rgb, th.surface_bg, 18))
         }
         if can_drop && !is_drop_f { raster.draw_rounded_border(x + 8, cy, w - 16, 26, 6, th.sky_rgb) }
-        fonts.draw_icon_centered(raster, x + 12, cy, 22, 26, 12.5, core.sel_i(active, th.accent_rgb, th.muted_rgb), 255, fav.icon_cp, 0)
+        ic_alpha := core.sel_i(exists_ok, 255, 115)
+        tx_alpha := core.sel_i(exists_ok, core.sel_i(active, 255, 225), 115)
+        fonts.draw_icon_centered(raster, x + 12, cy, 22, 26, 12.5, core.sel_i(active, th.accent_rgb, th.muted_rgb), ic_alpha, fav.icon_cp, 0)
         lbl := core.sel_s(is_xuos && fi == 0, tr(app, "folio.sect.all"), fav.label + "")
-        _ := fonts.draw_ui_text_cy(raster, x + 36, cy, 26, 12.0, core.sel_i(active, th.fg_rgb, th.fg_rgb), core.sel_i(active, 255, 225), active, &lbl, x + 34, cy, x + w - 12, cy + 26)
+        _ := fonts.draw_ui_text_cy(raster, x + 36, cy, 26, 12.0, th.fg_rgb, tx_alpha, active, &lbl, x + 34, cy, x + w - 12, cy + 26)
         cy += 27
+    }
+    // 2px accent insertion indicator for drag-to-pin or reorder
+    if (app.drag_active || app.ext_drop_hover) && (app.drag_target_kind == DROP_FAV_PIN || app.drag_target_kind == DROP_FAV_REORDER) {
+        ins_slot := core.clamp_i(app.drag_target_idx, 0, fav_shown)
+        line_y := fav_y0 + ins_slot * 27 - 1
+        raster.fill_rect(x + 12, line_y, w - 24, 2, th.accent_rgb)
+        raster.fill_circle(x + 12, line_y + 1, 3, th.accent_rgb)
+    }
+    if !is_xuos && (app.ext_drop_hover || (app.drag_active && has_any_dir(&app.drag_paths))) {
+        raster.fill_rounded_rect(x + 8, cy, w - 16, 22, 6, core.blend_rgb(th.accent_rgb, th.surface_bg, 22))
+        raster.draw_rounded_border(x + 8, cy, w - 16, 22, 6, core.blend_rgb(th.accent_rgb, th.border_rgb, 140))
+        phint := core.sel_s(app.loc == "zh-CN", "+ 拖入固定文件夹", "+ Drop to pin")
+        _ := fonts.draw_ui_text_cy(raster, x + 16, cy, 22, 10.6, th.accent_rgb, 240, false, &phint, x + 12, cy, x + w - 12, cy + 22)
+        cy += 24
     }
 
     if !is_xuos {

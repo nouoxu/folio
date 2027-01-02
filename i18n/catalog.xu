@@ -219,5 +219,60 @@ pub fn tr_loc_str(loc &string, key string) string {
         if l == 2 { << "索引中..." }
         << "Indexing..."
     }
+    if key == "folio.fav_home" {
+        if l == 1 { << "主目录" }
+        if l == 2 { << "ホーム" }
+        << "Home"
+    }
+    if key == "folio.fav_desktop" {
+        if l == 1 { << "桌面" }
+        if l == 2 { << "デスクトップ" }
+        << "Desktop"
+    }
+    if key == "folio.fav_docs" {
+        if l == 1 { << "文稿" }
+        if l == 2 { << "書類" }
+        << "Documents"
+    }
+    if key == "folio.fav_downloads" {
+        if l == 1 { << "下载" }
+        if l == 2 { << "ダウンロード" }
+        << "Downloads"
+    }
+    if key == "folio.pin_fav" {
+        if l == 1 { << "固定到常用位置" }
+        if l == 2 { << "よく使う項目に追加" }
+        << "Pin to Favorites"
+    }
+    if key == "folio.unpin_fav" {
+        if l == 1 { << "从常用位置移除" }
+        if l == 2 { << "よく使う項目から削除" }
+        << "Remove from Favorites"
+    }
+    if key == "folio.reset_favs" {
+        if l == 1 { << "恢复默认常用位置" }
+        if l == 2 { << "デフォルトに戻す" }
+        << "Reset Favorites"
+    }
+    if key == "folio.open_new_tab" {
+        if l == 1 { << "在新标签页中打开" }
+        if l == 2 { << "新しいタブで開く" }
+        << "Open in New Tab"
+    }
+    if key == "folio.open_editor" {
+        if l == 1 { << "用编辑器打开" }
+        if l == 2 { << "エディタで開く" }
+        << "Open in Editor"
+    }
+    if key == "folio.open_terminal" {
+        if l == 1 { << "在此打开终端" }
+        if l == 2 { << "ここでターミナルを開く" }
+        << "Open Terminal Here"
+    }
+    if key == "folio.sys_settings" {
+        if l == 1 { << "系统设置 (Assets)" }
+        if l == 2 { << "システム設定 (Assets)" }
+        << "System Settings (Assets)"
+    }
     << key
 }

@@ -122,11 +122,29 @@ fn contains_path(list &[]string, target &string) bool {
     << false
 }
 
+fn has_any_dir(paths &[]string) bool {
+    for i in 0:paths.len {
+        if plat.fs_is_dir(&paths[i]) { << true }
+    }
+    << false
+}
+
 pub fn (a $&FolioApp) update_drag_target(mx int, my int) {
     a.clear_drag_target()
-    if a.drag_paths.len == 0 && !a.ext_drop_hover { << }
     lay := compute_layout(a)
     is_xuos := plat.platform_is_xuos()
+    // Sidebar favorite reorder drag
+    if a.drag_fav_idx >= 0 {
+        if lay.sidebar.w > 0 && mx < lay.sidebar.w && !is_xuos {
+            fav_y0 := lay.sidebar.y + 32
+            slot := core.clamp_i((my - fav_y0 + 13) / 27, 0, a.favorites.len)
+            a.drag_target_kind = DROP_FAV_REORDER
+            a.drag_target_idx = slot
+            a.drag_target_label = tr(a, "folio.favorites")
+        }
+        <<
+    }
+    if a.drag_paths.len == 0 && !a.ext_drop_hover { << }
 
     // 1. Titlebar tabs drop target
     if my < lay.titlebar.h {
@@ -168,7 +186,49 @@ pub fn (a $&FolioApp) update_drag_target(mx int, my int) {
 
     // 3. Sidebar Favorites, Tags, and Volumes
     if lay.sidebar.w > 0 && mx < lay.sidebar.w && my >= lay.sidebar.y && my < lay.sidebar.y + lay.sidebar.h {
-        $cy := lay.sidebar.y + 32
+        fav_y0 := lay.sidebar.y + 32
+        fav_y1 := fav_y0 + a.favorites.len * 27
+        if !is_xuos && my >= lay.sidebar.y + 8 && my < fav_y1 + 26 && (a.ext_drop_hover || has_any_dir(&a.drag_paths)) {
+            if a.ext_drop_hover {
+                slot := core.clamp_i((my - fav_y0 + 13) / 27, 0, a.favorites.len)
+                a.drag_target_kind = DROP_FAV_PIN
+                a.drag_target_idx = slot
+                a.drag_target_label = tr(a, "folio.favorites")
+                <<
+            }
+            if my < fav_y0 + 6 {
+                a.drag_target_kind = DROP_FAV_PIN
+                a.drag_target_idx = 0
+                a.drag_target_label = tr(a, "folio.favorites")
+                <<
+            }
+            if my >= fav_y1 - 6 {
+                a.drag_target_kind = DROP_FAV_PIN
+                a.drag_target_idx = a.favorites.len
+                a.drag_target_label = tr(a, "folio.favorites")
+                <<
+            }
+            fi := (my - fav_y0) / 27
+            local_y := (my - fav_y0) % 27
+            if fi >= 0 && fi < a.favorites.len {
+                if local_y < 6 {
+                    a.drag_target_kind = DROP_FAV_PIN
+                    a.drag_target_idx = fi
+                    a.drag_target_label = tr(a, "folio.favorites")
+                } else if local_y >= 21 {
+                    a.drag_target_kind = DROP_FAV_PIN
+                    a.drag_target_idx = fi + 1
+                    a.drag_target_label = tr(a, "folio.favorites")
+                } else {
+                    a.drag_target_kind = DROP_FAVORITE
+                    a.drag_target_idx = fi
+                    a.drag_target_path = a.favorites[fi].path + ""
+                    a.drag_target_label = a.favorites[fi].label + ""
+                }
+                <<
+            }
+        }
+        $cy := fav_y0
         for fi in 0:a.favorites.len {
             if my >= cy && my < cy + 27 {
                 if !is_xuos || fi == 3 {
@@ -291,19 +351,38 @@ pub fn (a $&FolioApp) finish_drag_drop(mx int, my int, mods int) bool {
     a.drag_copy_mode = (mods & core.MOD_ALT) != 0
     a.update_drag_target(mx, my)
     kind := a.drag_target_kind
+    tidx := a.drag_target_idx
     tpath := a.drag_target_path + ""
     tlbl := a.drag_target_label + ""
     ttag := a.drag_target_tag_id
     dpaths := clone_strs(&a.drag_paths)
     is_copy := a.drag_copy_mode
     is_zh := a.loc == "zh-CN"
+    fav_from := a.drag_fav_idx
+    a.drag_fav_idx = -1
     a.drag_active = false
     a.drag_src = ""
     a.drag_paths = []string{}
     a.clear_drag_target()
+    if fav_from >= 0 {
+        if kind == DROP_FAV_REORDER {
+            << a.move_favorite(fav_from, tidx)
+        }
+        a.needs_full_redraw = true
+        << false
+    }
     if kind == DROP_NONE || dpaths.len == 0 {
         a.needs_full_redraw = true
         << false
+    }
+    if kind == DROP_FAV_PIN {
+        $pinned := 0
+        for pi in 0:dpaths.len {
+            if a.pin_favorite_dir(&dpaths[pi], tidx + pinned) {
+                pinned += 1
+            }
+        }
+        << pinned > 0
     }
     if plat.platform_is_xuos() {
         src0 := dpaths[0] + ""
@@ -339,9 +418,26 @@ pub fn (a $&FolioApp) finish_drag_drop(mx int, my int, mods int) bool {
 }
 
 pub fn (a $&FolioApp) handle_external_os_drop(paths &[]string, mx int, my int) bool {
-    a.ext_drop_hover = false
-    if paths.len == 0 { << false }
+    if paths.len == 0 {
+        a.ext_drop_hover = false
+        << false
+    }
+    a.ext_drop_hover = true
     a.update_drag_target(mx, my)
+    a.ext_drop_hover = false
+    if a.drag_target_kind == DROP_FAV_PIN {
+        slot := a.drag_target_idx
+        a.clear_drag_target()
+        $pinned := 0
+        for pi in 0:paths.len {
+            if a.pin_favorite_dir(&paths[pi], slot + pinned) {
+                pinned += 1
+            }
+        }
+        if pinned > 0 { << true }
+        a.needs_full_redraw = true
+        << false
+    }
     $dst_dir := a.cur_tab().cwd + ""
     if a.drag_target_path.len > 0 && a.drag_target_kind != DROP_TAG {
         dst_dir = a.drag_target_path + ""
@@ -405,7 +501,9 @@ pub fn render_drag_ghost(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.Fon
         raster.fill_rect_alpha(lay.main_pane.x, lay.main_pane.y, lay.main_pane.w, lay.main_pane.h, th.accent_rgb, 30)
         raster.draw_rounded_border(lay.main_pane.x + 8, lay.main_pane.y + 8, lay.main_pane.w - 16, lay.main_pane.h - 16, 12, th.accent_rgb)
         $msg := core.sel_s(is_zh, "松开以导入到当前文件夹", "Drop files to import here")
-        if app.drag_target_label.len > 0 {
+        if app.drag_target_kind == DROP_FAV_PIN {
+            msg = core.sel_s(is_zh, "松开以固定到常用位置", "Drop folder to pin to Favorites")
+        } else if app.drag_target_label.len > 0 {
             msg = core.sel_s(is_zh, "松开以导入到 ", "Drop to import into ") + app.drag_target_label
         }
         mw := fonts.ui_text_width_styled(14.0, true, &msg) + 40
@@ -416,17 +514,28 @@ pub fn render_drag_ghost(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.Fon
         _ := fonts.draw_ui_text_cy(raster, mx + 20, my, 44, 14.0, th.accent_rgb, 255, true, &msg, mx + 8, my, mx + mw - 8, my + 44)
         <<
     }
-    if !app.drag_active || app.drag_paths.len == 0 { << }
+    if !app.drag_active || (app.drag_paths.len == 0 && app.drag_fav_idx < 0) { << }
     $pill := core.sel_s(app.drag_copy_mode, core.sel_s(is_zh, "复制", "Copy"), core.sel_s(is_zh, "移动", "Move"))
     $pill_col := core.sel_i(app.drag_copy_mode, th.success_rgb, core.XU_BRAND_500)
-    if app.drag_target_kind == DROP_TAG {
+    if app.drag_target_kind == DROP_FAV_PIN {
+        pill = core.sel_s(is_zh, "固定", "Pin")
+        pill_col = th.accent_rgb
+    } else if app.drag_target_kind == DROP_FAV_REORDER || app.drag_fav_idx >= 0 {
+        pill = core.sel_s(is_zh, "排序", "Reorder")
+        pill_col = th.accent_rgb
+    } else if app.drag_target_kind == DROP_TAG {
         pill = core.sel_s(is_zh, "打标签", "Tag")
         td := app.tag_by_id(app.drag_target_tag_id)
         if td.id > 0 { pill_col = td.color_rgb }
     }
-    $name_s := plat.plat_basename(&app.drag_paths[0])
-    if app.drag_paths.len > 1 {
-        name_s = str(app.drag_paths.len) + core.sel_s(is_zh, " 项", " items")
+    $name_s := ""
+    if app.drag_fav_idx >= 0 && app.drag_fav_idx < app.favorites.len {
+        name_s = app.favorites[app.drag_fav_idx].label + ""
+    } else if app.drag_paths.len > 0 {
+        name_s = plat.plat_basename(&app.drag_paths[0])
+        if app.drag_paths.len > 1 {
+            name_s = str(app.drag_paths.len) + core.sel_s(is_zh, " 项", " items")
+        }
     }
     $tgt_s := ""
     if app.drag_target_label.len > 0 { tgt_s = "  →  " + app.drag_target_label }
@@ -448,26 +557,91 @@ pub fn (a $&FolioApp) open_context_menu(x int, y int, target_path string) {
     a.ctx_open = true
     a.ctx_x = x
     a.ctx_y = y
-    a.ctx_target = target_path
-    a.ctx_items = [
+    a.ctx_target = target_path + ""
+    a.ctx_fav_idx = -1
+    is_dir := target_path.len > 0 && plat.fs_is_dir(&target_path)
+    $items := [
         CtxMenuItem{id: "quicklook", label: core.sel_s(a.loc == "zh-CN", "快速预览", "Quick Look"), shortcut: "Space", danger: false, sep_after: false},
-        CtxMenuItem{id: "open", label: tr(a, "folio.btn_open"), shortcut: "Enter", danger: false, sep_after: false},
-        CtxMenuItem{id: "reveal", label: tr(a, "folio.btn_reveal"), shortcut: "", danger: false, sep_after: true},
-        CtxMenuItem{id: "new_tag", label: tr(a, "folio.btn_new_tag"), shortcut: "T", danger: false, sep_after: false},
-        CtxMenuItem{id: "rename", label: tr(a, "folio.btn_rename"), shortcut: "F2", danger: false, sep_after: false},
-        CtxMenuItem{id: "copy_path", label: tr(a, "folio.btn_copy_path"), shortcut: "⌘C", danger: false, sep_after: true},
-        CtxMenuItem{id: "delete", label: tr(a, "folio.btn_delete"), shortcut: "Del", danger: true, sep_after: false}
+        CtxMenuItem{id: "open", label: tr(a, "folio.btn_open"), shortcut: "Enter", danger: false, sep_after: false}
+    ]
+    if is_dir {
+        items.push(CtxMenuItem{id: "open_new_tab", label: tr(a, "folio.open_new_tab"), shortcut: "", danger: false, sep_after: false})
+        items.push(CtxMenuItem{id: "pin_fav", label: tr(a, "folio.pin_fav"), shortcut: "", danger: false, sep_after: false})
+        items.push(CtxMenuItem{id: "open_terminal", label: tr(a, "folio.open_terminal"), shortcut: "", danger: false, sep_after: false})
+    } else if target_path.len > 0 {
+        items.push(CtxMenuItem{id: "open_editor", label: tr(a, "folio.open_editor"), shortcut: "", danger: false, sep_after: false})
+    }
+    items.push(CtxMenuItem{id: "reveal", label: tr(a, "folio.btn_reveal"), shortcut: "", danger: false, sep_after: true})
+    items.push(CtxMenuItem{id: "new_tag", label: tr(a, "folio.btn_new_tag"), shortcut: "T", danger: false, sep_after: false})
+    items.push(CtxMenuItem{id: "rename", label: tr(a, "folio.btn_rename"), shortcut: "F2", danger: false, sep_after: false})
+    items.push(CtxMenuItem{id: "copy_path", label: tr(a, "folio.btn_copy_path"), shortcut: "⌘C", danger: false, sep_after: true})
+    items.push(CtxMenuItem{id: "delete", label: tr(a, "folio.btn_delete"), shortcut: "Del", danger: true, sep_after: false})
+    a.ctx_items = items
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) open_fav_context_menu(x int, y int, fav_idx int) {
+    if fav_idx < 0 || fav_idx >= a.favorites.len { << }
+    a.ctx_open = true
+    a.ctx_x = x
+    a.ctx_y = y
+    a.ctx_target = a.favorites[fav_idx].path + ""
+    a.ctx_fav_idx = fav_idx
+    a.ctx_items = [
+        CtxMenuItem{id: "fav_open_tab", label: tr(a, "folio.open_new_tab"), shortcut: "", danger: false, sep_after: false},
+        CtxMenuItem{id: "fav_open_terminal", label: tr(a, "folio.open_terminal"), shortcut: "", danger: false, sep_after: true},
+        CtxMenuItem{id: "fav_remove", label: tr(a, "folio.unpin_fav"), shortcut: "", danger: true, sep_after: false},
+        CtxMenuItem{id: "fav_reset", label: tr(a, "folio.reset_favs"), shortcut: "", danger: false, sep_after: false}
+    ]
+    a.needs_full_redraw = true
+}
+
+pub fn (a $&FolioApp) open_blank_context_menu(x int, y int) {
+    a.ctx_open = true
+    a.ctx_x = x
+    a.ctx_y = y
+    a.ctx_target = a.cur_tab().cwd + ""
+    a.ctx_fav_idx = -1
+    a.ctx_items = [
+        CtxMenuItem{id: "new_dir", label: tr(a, "folio.btn_new_dir"), shortcut: "", danger: false, sep_after: false},
+        CtxMenuItem{id: "new_file", label: tr(a, "folio.btn_new_file"), shortcut: "", danger: false, sep_after: true},
+        CtxMenuItem{id: "open_terminal_cwd", label: tr(a, "folio.open_terminal"), shortcut: "", danger: false, sep_after: false},
+        CtxMenuItem{id: "refresh", label: tr(a, "folio.btn_refresh"), shortcut: "", danger: false, sep_after: false}
     ]
     a.needs_full_redraw = true
 }
 
 pub fn (a $&FolioApp) exec_ctx_item(id &string) {
     tgt := a.ctx_target + ""
+    fidx := a.ctx_fav_idx
     a.ctx_open = false
+    a.ctx_fav_idx = -1
     if *id == "quicklook" && tgt.len > 0 {
         a.open_quicklook()
     } else if *id == "open" && tgt.len > 0 {
         a.open_item(&tgt, plat.fs_is_dir(&tgt))
+    } else if (*id == "open_new_tab" || *id == "fav_open_tab") && tgt.len > 0 {
+        a.add_tab(tgt + "")
+    } else if *id == "pin_fav" && tgt.len > 0 {
+        _ := a.pin_favorite_dir(&tgt, a.favorites.len)
+    } else if *id == "fav_remove" && fidx >= 0 {
+        _ := a.remove_favorite_at(fidx)
+    } else if *id == "fav_reset" {
+        a.reset_default_favorites()
+    } else if *id == "open_editor" && tgt.len > 0 {
+        _ := plat.fs_open_in_editor(&tgt, &a.cfg.default_editor)
+        a.set_toast(tr(a, "folio.open_editor") + ": " + plat.plat_basename(&tgt), int(time.now() / 1000000))
+    } else if (*id == "open_terminal" || *id == "fav_open_terminal" || *id == "open_terminal_cwd") && tgt.len > 0 {
+        _ := plat.fs_open_in_terminal_with(&tgt, &a.cfg.default_terminal)
+        a.set_toast(tr(a, "folio.open_terminal"), int(time.now() / 1000000))
+    } else if *id == "new_dir" {
+        a.modal = MODAL_NEW_DIR
+        a.modal_input = "new_folder"
+    } else if *id == "new_file" {
+        a.modal = MODAL_NEW_FILE
+        a.modal_input = "untitled.txt"
+    } else if *id == "refresh" {
+        a.reload_view()
     } else if *id == "reveal" && tgt.len > 0 {
         a.reveal_and_locate(&tgt)
     } else if *id == "new_tag" {

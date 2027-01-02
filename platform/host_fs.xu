@@ -265,6 +265,58 @@ pub fn fs_open_system(path &string) bool {
     << false
 }
 
+fn find_xu_app_bin(bin_name &string) string {
+    nm0 := strings.trim_space(bin_name)
+    if nm0.len == 0 { << "" }
+    os_id := xu_target_os()
+    $nm := nm0 + ""
+    if os_id == PLAT_WINDOWS && !strings.has_suffix(&nm, ".exe") {
+        nm = nm + ".exe"
+    }
+    $cands := []string{}
+    if os_id == PLAT_WINDOWS {
+        lad := os.getenv("LOCALAPPDATA")
+        if lad.len > 0 { cands.push(lad + "\\Xu\\bin\\" + nm) }
+        cands.push("..\\" + nm0 + "\\build\\" + nm)
+        cands.push(nm + "")
+    } else {
+        home := os.getenv("HOME")
+        if home.len > 0 { cands.push(home + "/.local/bin/" + nm) }
+        cands.push("../" + nm0 + "/build/" + nm)
+        cands.push("/opt/homebrew/bin/" + nm)
+        cands.push("/usr/local/bin/" + nm)
+        cands.push(nm + "")
+    }
+    for i in 0:cands.len {
+        c := cands[i] + ""
+        if c == nm || fs_exists(&c) { << c }
+    }
+    << ""
+}
+
+pub fn fs_open_in_editor(path &string, editor_bin &string) bool {
+    $eb := strings.trim_space(editor_bin)
+    if eb.len == 0 { eb = "forge" }
+    bin := find_xu_app_bin(&eb)
+    if bin.len > 0 {
+        empty := ""
+        args := [*path + ""]
+        if spawn_detached(bin, &args, &empty) { << true }
+    }
+    << fs_open_system(path)
+}
+
+pub fn fs_open_in_terminal_with(dir &string, term_bin &string) bool {
+    $tb := strings.trim_space(term_bin)
+    if tb.len == 0 { tb = "prompt" }
+    bin := find_xu_app_bin(&tb)
+    if bin.len > 0 {
+        args := []string{}
+        if spawn_detached(bin, &args, dir) { << true }
+    }
+    << fs_open_in_terminal(dir)
+}
+
 pub fn fs_open_in_terminal(dir &string) bool {
     os_id := xu_target_os()
     empty := ""

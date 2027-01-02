@@ -24,20 +24,21 @@ fn main() int {
     assert_eq_s(fi18n.tr_loc_str(&"fr-FR", "folio.title"), "Folio", "fr-FR folio.title")
     assert_eq_s(fi18n.tr_loc_str(&"ja-JP", "folio.sect.all"), "すべて", "ja-JP folio.sect.all")
 
-    // 2. 3-layer config cascade: defaults -> system.xun -> folio/config.xun
-    $cfg := core.config_default()
-    sys_raw := "theme: light\nlocale: ja-JP\nfont_size: 16\n"
+    // 2. Unified config strict enforcement: defaults -> folio/config.xun -> assets/system.xun (wins!)
+    app_raw := "theme = \"obsidian-dark\"\nlocale = \"en-US\"\nfont_size = 14\nview_mode = \"grid\"\nfavorites_custom = true\nfavorite = \"/tmp/fav_a\"\n"
+    $cfg := core.parse_config_xun(&app_raw)
+    sys_raw := "theme: light\nlocale: ja-JP\nfont_size: 16\ndefault_editor: forge\ndefault_terminal: prompt\n"
     core.apply_system_config_xun($&cfg, &sys_raw)
-    assert_eq_s(cfg.theme_name, "light", "system.xun theme")
-    assert_eq_s(cfg.locale, "ja-JP", "system.xun locale")
-    assert_eq_i(cfg.font_size, 16, "system.xun font_size")
-
-    app_raw := "theme = \"obsidian-dark\"\nfont_size = 14\n"
-    $app_cfg := core.parse_config_xun(&app_raw)
-    if app_cfg.locale.len == 0 { app_cfg.locale = cfg.locale + "" }
-    assert_eq_s(app_cfg.theme_name, "obsidian-dark", "app override theme")
-    assert_eq_s(app_cfg.locale, "ja-JP", "inherited locale")
-    assert_eq_i(app_cfg.font_size, 14, "app override font_size")
+    assert_eq_s(cfg.theme_name, "paper-light", "system.xun strictly overrides theme")
+    assert_eq_s(cfg.locale, "ja-JP", "system.xun strictly overrides locale")
+    assert_eq_i(cfg.font_size, 16, "system.xun strictly overrides font_size")
+    assert_eq_s(cfg.default_editor, "forge", "system.xun sets default_editor")
+    assert_eq_s(cfg.default_terminal, "prompt", "system.xun sets default_terminal")
+    assert_eq_i(cfg.view_mode, core.VIEW_GRID, "folio business view_mode preserved")
+    if !cfg.favorites_custom || cfg.favorites.len != 1 || cfg.favorites[0] != "/tmp/fav_a" {
+        eprintln("FAIL: expected folio favorites preserved")
+        <<< 1
+    }
 
     // 3. Shared asset lookup sanity
     raw_font := plat.platform_read_asset_bytes("font.ttf")
