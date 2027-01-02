@@ -7,22 +7,22 @@
   "status": "active",
   "accent_dark": "#38BDF8",
   "short_title": {
-    "en": "Pure-Xu File Explorer with Tags, Drag-and-Drop, Quick Look & FolioIdx",
-    "zh": "支持标签、拖拽、快速预览与 FolioIdx 搜索引擎的纯 Xu 文件管理器"
+    "en": "Fast, Lightweight File Manager with Tags, Instant Search & Quick Look",
+    "zh": "轻快好用的文件管理器：标签整理、秒搜定位与一键预览"
   },
   "eyebrow": {
-    "en": "v{{version}} · Xu SDK v{{xu_sdk}} · FolioIdx v1 · Quick Look · MIT",
-    "zh": "v{{version}} · Xu SDK v{{xu_sdk}} · FolioIdx v1 · 快速预览 · MIT 协议"
+    "en": "v{{version}} · Instant Search · Color Tags · Quick Look · MIT",
+    "zh": "v{{version}} · 秒搜定位 · 彩色标签 · 一键预览 · MIT 协议"
   },
   "headline_html": {
     "en": "Fo<span class=\"accent\">lio</span>",
     "zh": "Folio <span class=\"accent\">归藏</span>"
   },
   "tagline": {
-    "en": "Minimalist pure-Xu file explorer with tags, FolioIdx v1 trigram search cache, full internal/external drag-and-drop, and built-in image/audio/video/archive Quick Look.",
-    "zh": "极简纯 Xu 文件管理器：内置多色标签、FolioIdx v1 三元组搜索引擎缓存、全场景内外拖拽，以及图片/音频/视频/压缩包实时快速预览。"
+    "en": "Browse, organize with color tags, find any file in milliseconds across 100k+ items, drag-and-drop everywhere, and preview media instantly with Space.",
+    "zh": "快速找文件、用彩色标签轻松整理、随处拖拽并支持撤销，按空格键即可预览图片、音视频、压缩包与代码 —— 轻量省内存，打开即用。"
   },
-  "og_badges": ["FolioIdx v1", "Drag & Drop", "Quick Look", "MIT License"],
+  "og_badges": ["Instant Search", "Color Tags", "Drag & Drop", "Quick Look"],
   "mark_path": "/assets/folio_mark.svg",
   "favicon_path": "/assets/folio_mark.svg",
   "nav": [
@@ -35,40 +35,40 @@
     { "href": "/docs/overview/", "label": { "en": "Documentation", "zh": "阅读文档" } }
   ],
   "metrics": [
-    { "value": "5 µs", "label": { "en": "ASCII Indexed Query (100k)", "zh": "10万文件 ASCII 查询" } },
-    { "value": "25 µs", "label": { "en": "CJK Indexed Query (100k)", "zh": "10万文件中文查询" } },
-    { "value": "Space", "label": { "en": "Media & File Quick Look", "zh": "空格键快速预览" } },
-    { "value": "10 Targets", "label": { "en": "macOS · Win · Linux · XUOS", "zh": "全端原生发行" } }
+    { "value": "5 µs", "label": { "en": "English Search (100k Files)", "zh": "10万文件英文秒搜" } },
+    { "value": "25 µs", "label": { "en": "Chinese Search (100k Files)", "zh": "10万文件中文秒搜" } },
+    { "value": "Space", "label": { "en": "One-Key Media Preview", "zh": "空格键即时预览" } },
+    { "value": "4 OSes", "label": { "en": "macOS · Win · Linux · XUOS", "zh": "全平台原生体验" } }
   ],
   "cards": [
     {
-      "kicker": { "en": "Search Engine", "zh": "搜索引擎缓存" },
-      "title": { "en": "FolioIdx v1 & Tags", "zh": "FolioIdx v1 倒排索引与标签" },
+      "kicker": { "en": "Find Faster", "zh": "快速找文件" },
+      "title": { "en": "Instant Search & Color Tags", "zh": "秒级搜索与彩色标签" },
       "body_html": {
-        "en": "Replace slow SQLite scans with trigram inverted lists, <code>u64</code> tag bitmasks, incremental WAL updates, and instant <code>Cmd+K</code> Quick Locate DSL.",
-        "zh": "替代慢速 SQLite 扫表：内置三元组倒排索引、<code>u64</code> 标签位图、增量 WAL 日志与 <code>Cmd+K</code> 全局快速定位。"
+        "en": "Search 100,000+ English and Chinese filenames immediately on launch, filter with tags, types, size, or date via <code>Cmd+K</code>, and group files across folders without moving them.",
+        "zh": "打开就能秒搜 10 万级中英文文件，用 <code>Cmd+K</code> 按标签、类型、大小或时间筛选，不用搬运文件也能把资料整理得井井有条。"
       },
-      "tags": ["Trigram", "Tag Bitmask", "WAL"],
+      "tags": ["Instant Search", "Color Tags", "Smart Filters"],
       "href": "/docs/overview/"
     },
     {
-      "kicker": { "en": "Drag & Drop", "zh": "极致拖拽体验" },
-      "title": { "en": "Internal & OS Drag-and-Drop", "zh": "全场景内外拖拽与撤销" },
+      "kicker": { "en": "Work Smoothly", "zh": "操作更顺手" },
+      "title": { "en": "Drag & Drop Everywhere with Undo", "zh": "全场景拖拽与一键撤销" },
       "body_html": {
-        "en": "Drag files across list/grid views to subfolders, favorites, tags, volumes, breadcrumbs, or tabs — with Alt-to-copy, external OS drop-in, and <code>Cmd/Ctrl+Z</code> undo.",
-        "zh": "支持列表/网格向子目录、收藏夹、标签、磁盘卷、面包屑与标签页直接拖拽，支持 Alt 复制、系统外部拖入与 <code>Cmd/Ctrl+Z</code> 撤销。"
+        "en": "Drag files across list/grid views to subfolders, favorites, tags, drives, breadcrumbs, or tabs — hold Alt to copy, drop in from other apps, and press <code>Cmd/Ctrl+Z</code> to undo.",
+        "zh": "支持向子目录、收藏夹、标签、磁盘卷、面包屑与标签页直接拖拽，按住 Alt 复制、支持外部拖入，误操作按 <code>Cmd/Ctrl+Z</code> 即可撤销。"
       },
       "tags": ["Drop Targets", "OS Drop", "Undo"],
       "href": "/docs/overview/"
     },
     {
-      "kicker": { "en": "Quick Look", "zh": "多格式预览" },
+      "kicker": { "en": "Preview Directly", "zh": "开箱即预览" },
       "title": { "en": "Image, Audio, Video & Archive", "zh": "音视频、图片与压缩包预览" },
       "body_html": {
-        "en": "Press <code>Space</code> to preview PNG/JPEG/GIF/WebP/SVG images, WAV/MP3/FLAC/OGG/M4A audio waveforms, MP4/MOV/WebM/MKV video keyframes, ZIP/TAR archives, PDFs, and code — powered by shared <a href=\"https://assets.xulang.org/\">assets</a>.",
-        "zh": "按 <code>Space</code> 即时预览 PNG/JPEG/GIF/WebP/SVG 图片、WAV/MP3/FLAC/OGG/M4A 音频波形与播放、MP4/MOV/WebM/MKV 视频关键帧与时间轴、ZIP/TAR 归档、PDF 与代码，并自动复用 <a href=\"https://assets.xulang.org/\">assets</a> 共享资源。"
+        "en": "Press <code>Space</code> to preview photos, audio waveforms &amp; playback, video keyframes, ZIP/TAR archives, PDFs, and code — sharing fonts cleanly with <a href=\"https://assets.xulang.org/\">assets</a>.",
+        "zh": "按 <code>Space</code> 即时预览图片、音频波形与播放、视频关键帧、ZIP/TAR 压缩包、PDF 与代码，并自动复用 <a href=\"https://assets.xulang.org/\">assets</a> 共享字体，更省空间。"
       },
-      "tags": ["Space", "Media", "Shared assets"],
+      "tags": ["Space", "Media", "Lightweight"],
       "href": "/install/"
     }
   ],
@@ -85,8 +85,8 @@
     ]
   },
   "docs": [
-    { "slug": "overview", "source": "README.md", "source_zh": "README.zh-CN.md", "group": { "en": "Guide", "zh": "指南" }, "title": { "en": "Overview & Architecture", "zh": "项目概览与架构" }, "summary": { "en": "FolioIdx v1, tags, drag-and-drop, media preview, and shared assets.", "zh": "FolioIdx v1、标签、拖拽、媒体预览与共享资源架构。" } },
-    { "slug": "references", "source": "REFERENCES.md", "group": { "en": "Standards", "zh": "标准" }, "title": { "en": "References & Standards", "zh": "论文与技术标准致谢" }, "summary": { "en": "Inverted index, trigram search, WAL, and Unicode citations.", "zh": "倒排索引、三元组搜索、WAL 与 Unicode 标准映射。" } }
+    { "slug": "overview", "source": "README.md", "source_zh": "README.zh-CN.md", "group": { "en": "Guide", "zh": "指南" }, "title": { "en": "Overview & Features", "zh": "功能概览" }, "summary": { "en": "Instant search, color tags, drag-and-drop, Quick Look, and setup.", "zh": "秒搜定位、标签整理、拖拽、预览与安装说明。" } },
+    { "slug": "references", "source": "REFERENCES.md", "group": { "en": "Standards", "zh": "标准" }, "title": { "en": "References & Standards", "zh": "论文与技术标准致谢" }, "summary": { "en": "Open standards and research references cited by Folio.", "zh": "Folio 参考的开放标准与技术文献。" } }
   ],
   "pages": [
     {
