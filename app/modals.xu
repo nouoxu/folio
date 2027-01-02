@@ -16,12 +16,8 @@ pub fn render_active_modal(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.F
         render_locator_modal(app, raster, fonts)
         <<
     }
-    if app.modal == MODAL_ABOUT {
+    if app.modal == MODAL_ABOUT || app.modal == MODAL_SPONSOR {
         render_about_modal(app, raster, fonts)
-        <<
-    }
-    if app.modal == MODAL_SPONSOR {
-        render_sponsor_modal(app, raster, fonts)
         <<
     }
     if app.modal == MODAL_QUICKLOOK {
@@ -132,7 +128,7 @@ pub fn render_app(app $&FolioApp, raster $&plat.SwRaster, fonts $&rend.FontConte
     render_inspector(app, &lay, raster, fonts)
     render_statusbar(app, &lay, raster, fonts)
     render_ctx_menu(app, raster, fonts)
-    if app.modal == MODAL_SPONSOR { app.ensure_sponsor_qr_loaded() }
+    if app.modal == MODAL_ABOUT || app.modal == MODAL_SPONSOR { app.ensure_sponsor_qr_loaded() }
     render_active_modal(app, raster, fonts)
 
     render_drag_ghost(app, raster, fonts)

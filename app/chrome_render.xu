@@ -118,6 +118,26 @@ fn render_window_controls(raster $&plat.SwRaster, fonts $&rend.FontContext, app 
     }
 }
 
+pub fn draw_modal_close_box(raster $&plat.SwRaster, th &core.FolioTheme, bx int, by int, tl_r int, hov bool) {
+    _ := tl_r
+    base := raster.pix_ptr()
+    if (base as usize) == usize(0) { << }
+    raster.mark_dirty_rows(raster.px_y(by), raster.px_y(by + 22))
+    if !raster.is_scaled() {
+        widgets.paint_modal_close_argb_ptr(base, raster.width, raster.height, raster.width, 1, bx, by, th.is_dark, hov)
+    } else if is_exact_2x(raster) {
+        widgets.paint_modal_close_argb_ptr(base, raster.width, raster.height, raster.width, 2, bx, by, th.is_dark, hov)
+    } else {
+        sc := core.sel_i(raster.eff_scale() <= 1.5, 2, 3)
+        $tmp := tile_seed_bg(raster, bx, by, 22, 22, sc)
+        unsafe {
+            tbase := ($&tmp[0]) as *raw u32
+            widgets.paint_modal_close_argb_ptr(tbase, 22 * sc, 22 * sc, 22 * sc, sc, 0, 0, th.is_dark, hov)
+        }
+        tile_downsample_into(raster, &tmp, 22 * sc, 22 * sc, bx, by, 22, 22)
+    }
+}
+
 pub fn draw_button_box(
     raster $&plat.SwRaster,
     fonts $&rend.FontContext,
