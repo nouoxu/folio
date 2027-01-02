@@ -76,14 +76,26 @@ fn raster_fnv_hash(r $&plat.SwRaster) u64 {
     << h
 }
 
+fn normalize_xuos_key(code int) int {
+    if code >= 256 && code <= 264 { << core.KEY_UP + (code - 256) }
+    if code >= 270 && code <= 281 { << core.KEY_F1 + (code - 270) }
+    << code
+}
+
 fn run_xuos_mode() int {
-    $w := core.DEF_WIN_W
-    $h := core.DEF_WIN_H
-    _ := plat.fb_native_query_size($&w, $&h)
+    $w := 1040
+    $h := 660
+    fb_va := plat.xuos_window_map(false, 1040, 660, $&w, $&h)
+    if fb_va == u64(0) {
+        println("[XUFOLIO] failed to map zero-copy framebuffer")
+        plat.xuos_comp_disconnect()
+        << 1
+    }
     plat.set_fb_size(w, h)
-    $raster := plat.sw_raster_new(w, h)
+    $raster := plat.sw_raster_from_va(w, h, fb_va)
     if raster.fb_va == u64(0) && raster.pixels.len == 0 {
         println("[XUFOLIO] failed to map zero-copy framebuffer")
+        plat.xuos_comp_disconnect()
         << 1
     }
     $cfg := plat.platform_load_config()
@@ -154,9 +166,11 @@ fn run_xuos_mode() int {
                 " nipc=" + str(core.sel_i(nipc_ok, 1, 0)) +
                 " h1=" + h1_s + " h2=" + h2_s + " OK")
         if h1 == u64(0) || h1 == h2 || !zcfb_ok || !ninp_ok || !nloc_ok || !npwr_ok || !nnet_ok || !nvfs_ok || !ntel_ok || !nipc_ok {
+            plat.xuos_comp_disconnect()
             << 3
         }
         st.send_xuos_exit_reply()
+        plat.xuos_comp_disconnect()
         << 0
     }
 
@@ -187,7 +201,7 @@ fn run_xuos_mode() int {
                 st.drag_mods = (ev >> 16) & 0xFF
                 if st.handle_pointer_up(ex, ey) { dirty = true }
             } else if ek == 6 {
-                code := ev & 0xFFFF
+                code := normalize_xuos_key(ev & 0xFFFF)
                 mods := (ev >> 16) & 0xFF
                 if code >= 32 && code <= 126 && (mods & (core.MOD_CMD | core.MOD_CTRL | core.MOD_ALT)) == 0 {
                     $ch_s := ""
@@ -205,15 +219,48 @@ fn run_xuos_mode() int {
                 st.request_exit = true
             }
         }
-        if dirty || st.needs_full_redraw {
+        if st.request_window_drag {
+            st.request_window_drag = false
+            if !st.window_maximized { _ := plat.xuos_comp_begin_drag() }
+        }
+        if st.request_minimize {
+            st.request_minimize = false
+            if !plat.xuos_comp_minimize() { st.request_exit = true }
+        }
+        if st.request_toggle_pin {
+            st.request_toggle_pin = false
+            _ := plat.xuos_comp_set_pin(st.window_pinned)
+        }
+        if st.request_toggle_max {
+            st.request_toggle_max = false
+            st.window_maximized = !st.window_maximized
+            $nw := w
+            $nh := h
+            nva := plat.xuos_window_map(st.window_maximized, 1040, 660, $&nw, $&nh)
+            if nva != u64(0) {
+                w = nw
+                h = nh
+                plat.set_fb_size(w, h)
+                raster = plat.sw_raster_from_va(w, h, nva)
+                st.width = w
+                st.height = h
+                st.sync_win_ctrl_screen()
+                st.needs_full_redraw = true
+                dirty = true
+            } else {
+                st.request_exit = true
+            }
+        }
+        if !st.request_exit && (dirty || st.needs_full_redraw) {
             app.render_app($&st, $&raster, $&fonts)
             raster.present_rows_native(0, h)
             st.needs_full_redraw = false
-        } else {
+        } else if !st.request_exit {
             plat.platform_sleep_ms(8)
         }
     }
     st.send_xuos_exit_reply()
+    plat.xuos_comp_disconnect()
     << 0
 }
 

@@ -244,44 +244,65 @@ pub fn render_titlebar(app $&FolioApp, lay &FolioLayout, raster $&plat.SwRaster,
     avail := core.max_i(0, tab_area_x1 - cx - 30)
     $tw := max_tab_w
     if app.tabs.len > 0 { tw = core.clamp_i(avail / app.tabs.len, min_tab_w, max_tab_w) }
+    tab_pal := widgets.chrome_tab_palette(th.is_dark, th.elevated_bg, th.surface_bg, th.border_rgb, th.accent_rgb, th.fg_rgb, th.muted_rgb)
+    r_base := raster.pix_ptr()
+    use_w := (r_base as usize) != usize(0) && (!raster.is_scaled() || is_exact_2x(raster))
+    sc := core.sel_i(is_exact_2x(raster), 2, 1)
     for ti in 0:app.tabs.len {
         tx := cx + ti * (tw + 4)
         if tx + tw > tab_area_x1 - 26 { <- }
         is_act := ti == app.active_tab
         is_drop_t := (app.drag_active || app.ext_drop_hover) && app.drag_target_kind == DROP_TAB && app.drag_target_idx == ti
-        hov := core.rect_contains(tx, 6, tw, 28, app.hover_x, app.hover_y)
-        if is_drop_t {
-            raster.fill_rounded_rect(tx, 6, tw, 28, 6, core.blend_rgb(th.accent_rgb, th.elevated_bg, 86))
-            raster.draw_rounded_border(tx, 6, tw, 28, 6, th.accent_rgb)
+        hov := core.rect_contains(tx, 8, tw, 30, app.hover_x, app.hover_y)
+        if use_w {
+            widgets.paint_chrome_tab_item_argb_ptr(r_base, raster.width, raster.height, raster.width, sc, tx, 8, tw, 30, widgets.CHROME_TAB_DEFAULT_RADIUS, is_act, hov, is_drop_t, &tab_pal)
+        } else if is_drop_t {
+            raster.fill_rounded_rect(tx, 8, tw, 30, 7, core.blend_rgb(th.accent_rgb, th.elevated_bg, 86))
+            raster.draw_rounded_border(tx, 8, tw, 30, 7, th.accent_rgb)
         } else if is_act {
-            raster.fill_rounded_rect(tx, 6, tw, 28, 6, th.surface_bg)
-            raster.fill_rect(tx + 10, 32, core.max_i(8, tw - 20), 2, th.accent_rgb)
+            raster.fill_rounded_rect(tx, 8, tw, 30, 7, th.surface_bg)
+            raster.draw_rounded_border(tx, 8, tw, 30, 7, th.border_rgb)
         } else if hov {
-            raster.fill_rounded_rect(tx, 6, tw, 28, 6, core.blend_rgb(th.fg_rgb, th.elevated_bg, 16))
+            raster.fill_rounded_rect(tx, 8, tw, 30, 7, core.blend_rgb(th.fg_rgb, th.elevated_bg, 16))
+        }
+        if !is_act && !hov && !is_drop_t && ti + 1 < app.tabs.len && ti + 1 != app.active_tab {
+            next_tx := cx + (ti + 1) * (tw + 4)
+            if !core.rect_contains(next_tx, 8, tw, 30, app.hover_x, app.hover_y) && use_w {
+                widgets.paint_chrome_tab_divider_argb_ptr(r_base, raster.width, raster.height, raster.width, sc, tx + tw + 2, 23, 14, &tab_pal)
+            }
         }
         $tname := app.tabs[ti].title + ""
         if app.tabs[ti].mode == TAB_MODE_TAG && app.tabs[ti].active_tag_ids.len > 0 {
             td := app.tag_by_id(app.tabs[ti].active_tag_ids[0])
-            raster.fill_circle(tx + 12, 20, 4, td.color_rgb)
+            raster.fill_circle(tx + 12, 23, 4, td.color_rgb)
             tname = "#" + td.name
             tname = core.utf8_truncate_chars(&tname, 14)
-            _ := fonts.draw_ui_text_cy(raster, tx + 21, 6, 28, 11.5, th.fg_rgb, 255, is_act, &tname, tx + 20, 6, tx + tw - 20, 34)
+            _ := fonts.draw_ui_text_cy(raster, tx + 21, 8, 30, 11.5, th.fg_rgb, 255, is_act, &tname, tx + 20, 8, tx + tw - 22, 38)
         } else {
             tname = core.utf8_truncate_chars(&tname, 16)
-            _ := fonts.draw_ui_text_cy(raster, tx + 10, 6, 28, 11.5, core.sel_i(is_act || is_drop_t, th.fg_rgb, th.muted_rgb), 255, is_act || is_drop_t, &tname, tx + 8, 6, tx + tw - 20, 34)
+            _ := fonts.draw_ui_text_cy(raster, tx + 10, 8, 30, 11.5, core.sel_i(is_act || is_drop_t, th.fg_rgb, th.muted_rgb), 255, is_act || is_drop_t, &tname, tx + 8, 8, tx + tw - 22, 38)
         }
         if app.tabs.len > 1 {
-            fonts.draw_icon_centered(raster, tx + tw - 20, 10, 18, 20, 9.5, th.muted_rgb, 200, rend.XI_CLOSE, 0)
+            cl_hov := core.rect_contains(tx + tw - 23, 14, 18, 18, app.hover_x, app.hover_y)
+            if use_w {
+                widgets.paint_chrome_tab_close_argb_ptr(r_base, raster.width, raster.height, raster.width, sc, tx + tw - 14, 23, is_act || hov, cl_hov, false, &tab_pal)
+            } else {
+                fonts.draw_icon_centered(raster, tx + tw - 20, 13, 18, 20, 9.5, th.muted_rgb, 200, rend.XI_CLOSE, 0)
+            }
         }
     }
     plus_x := cx + app.tabs.len * (tw + 4)
     if plus_x + 24 <= tab_area_x1 {
-        phov := core.rect_contains(plus_x, 8, 24, 24, app.hover_x, app.hover_y)
-        if phov {
-            raster.fill_rounded_rect(plus_x, 8, 24, 24, 6, core.blend_rgb(th.fg_rgb, th.elevated_bg, 22))
+        phov := core.rect_contains(plus_x, 11, 24, 24, app.hover_x, app.hover_y)
+        if use_w {
+            widgets.paint_chrome_tab_plus_argb_ptr(r_base, raster.width, raster.height, raster.width, sc, plus_x, 11, 24, phov, &tab_pal)
+        } else {
+            if phov {
+                raster.fill_rounded_rect(plus_x, 11, 24, 24, 6, core.blend_rgb(th.fg_rgb, th.elevated_bg, 22))
+            }
+            plus_s := "+"
+            _ := fonts.draw_ui_text_cy(raster, plus_x + 7, 11, 24, 14.0, th.muted_rgb, 230, false, &plus_s, plus_x, 11, plus_x + 24, 35)
         }
-        plus_s := "+"
-        _ := fonts.draw_ui_text_cy(raster, plus_x + 7, 8, 24, 14.0, th.muted_rgb, 230, false, &plus_s, plus_x, 8, plus_x + 24, 32)
     }
 
     draw_icon_btn(raster, fonts, th, insp_x, 7, 28, 26, 6, rend.XI_EYE, core.sel_i(app.cfg.show_inspector, th.accent_rgb, th.muted_rgb), core.rect_contains(insp_x, 7, 28, 26, app.hover_x, app.hover_y), app.cfg.show_inspector)

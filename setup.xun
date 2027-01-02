@@ -1,7 +1,7 @@
 # Universal installer manifest for xu setup (XUPACK02)
 name: Folio
 id: org.xulang.folio
-version: !ver 0.1.1
+version: !ver 0.1.3
 publisher: Xu Language Project
 description: Pure-Xu Cross-Platform File Explorer with Tags, Trigram Quick Search, and FolioIdx LSM Search Cache
 homepage: https://folio.xulang.org

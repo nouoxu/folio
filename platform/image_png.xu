@@ -61,8 +61,16 @@ pub fn platform_load_logo_image() BgImage {
     $raw := ""
     $used := ""
     if xu_target_os() == PLAT_XUOS {
-        used = "/etc/xu/folio_logo.png"
+        used = "/apps/XuFolio.xapp/logo.png"
         raw = try_read(used + "", "")
+        if raw.len < 24 {
+            used = "embedded:logo.png"
+            raw = embedded_logo_png_bytes()
+        }
+        if raw.len < 24 {
+            used = "/etc/xu/folio_logo.png"
+            raw = try_read(used + "", "")
+        }
         if raw.len < 24 {
             used = "/etc/brand/logo.png"
             raw = try_read(used + "", "")

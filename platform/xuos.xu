@@ -20,6 +20,12 @@ fn fb_zerocopy_map() u64 { << xuos_ring_fb_map() }
 
 fn fb_zerocopy_present(y0 int, y1 int) bool { << xuos_ring_fb_present(y0, y1) }
 
+pub fn xuos_comp_disconnect() { xuos_comp_disconnect_impl() }
+
+pub fn xuos_window_map(want_max bool, pref_w int, pref_h int, out_w $&int, out_h $&int) u64 {
+    << xuos_window_map_impl(want_max, pref_w, pref_h, out_w, out_h)
+}
+
 pub fn input_native_poll(buf_ptr u64, max_bytes int) int { << xuos_ring_input_poll(buf_ptr, max_bytes) }
 
 pub fn vfs_native_read_vmo(path &string) string { << xuos_vfs_read_vmo(path) }

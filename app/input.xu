@@ -344,8 +344,8 @@ pub fn (a $&FolioApp) handle_pointer_down(mx int, my int, mods int) bool {
         if a.tabs.len > 0 { tw = core.clamp_i(avail / a.tabs.len, 76, 148) }
         for ti in 0:a.tabs.len {
             tx := cx + ti * (tw + 4)
-            if core.rect_contains(tx, 6, tw, 28, mx, my) {
-                if a.tabs.len > 1 && mx >= tx + tw - 22 { a.close_tab(ti) }
+            if core.rect_contains(tx, 8, tw, 30, mx, my) {
+                if a.tabs.len > 1 && mx >= tx + tw - 23 { a.close_tab(ti) }
                 else {
                     a.active_tab = ti
                     a.drag_tab_idx = ti
@@ -355,7 +355,7 @@ pub fn (a $&FolioApp) handle_pointer_down(mx int, my int, mods int) bool {
             }
         }
         plus_x := cx + a.tabs.len * (tw + 4)
-        if core.rect_contains(plus_x, 8, 24, 24, mx, my) {
+        if core.rect_contains(plus_x, 11, 24, 24, mx, my) {
             cur_cwd := a.cur_tab().cwd + ""
             a.add_tab(cur_cwd)
             << true
