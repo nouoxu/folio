@@ -134,6 +134,7 @@ pub struct FolioApp {
     pub win_screen_dirty bool
     pub window_maximized bool
     pub window_pinned bool
+    pub wc_touch widgets.WindowControlTouchState
 
     pub db store.CacheDb
     pub engine idx.SearchEngine
@@ -295,12 +296,14 @@ pub fn app_new(w int, h int, cfg core.FolioConfig, initial_dir string, db_path s
     }
     favs := build_favorites_for_app(&cfg, &loc)
     vols := plat.fs_list_volumes()
+    im_mode := widgets.parse_window_input_mode(&cfg.input_mode)
     start_dir := core.sel_s(initial_dir.len > 0, initial_dir + "", plat.platform_initial_cwd())
     tab0 := new_tab_for_dir(1, start_dir, cfg.view_mode)
     $app := FolioApp{
         width: w, height: h, cfg: cfg, theme: th, loc: loc,
         win_pol: pol, win_screen: wscr, win_cache: wcache, win_screen_dirty: true,
         window_maximized: false, window_pinned: false,
+        wc_touch: widgets.window_control_touch_state_new(im_mode),
         db: db_mut, engine: eng, indexer: idx.indexer_handle_new(),
         favorites: favs, volumes: vols,
         tabs: [tab0], active_tab: 0, next_tab_id: 2,

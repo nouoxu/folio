@@ -128,6 +128,7 @@ pub fn render_app(app $&FolioApp, raster $&plat.SwRaster, fonts $&rend.FontConte
     render_inspector(app, &lay, raster, fonts)
     render_statusbar(app, &lay, raster, fonts)
     render_ctx_menu(app, raster, fonts)
+    render_window_controls_popover(raster, app)
     if app.modal == MODAL_ABOUT || app.modal == MODAL_SPONSOR { app.ensure_sponsor_qr_loaded() }
     render_active_modal(app, raster, fonts)
 

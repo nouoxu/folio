@@ -200,6 +200,10 @@ pub fn (a $&FolioApp) handle_key_down(code int, mods int) bool {
         }
         << true
     }
+    if code == 27 && a.wc_touch.dismiss() {
+        a.needs_full_redraw = true
+        << true
+    }
     if a.modal != MODAL_NONE {
         if code == 27 {
             a.modal = MODAL_NONE

@@ -4,6 +4,7 @@ core #folio/core
 plat #folio/platform
 rend #folio/render
 #time
+#ui/widgets
 
 pub const SUPPORT_EMAIL = "nouoxu@gmail.com"
 pub const SPONSOR_KOFI_URL = "https://ko-fi.com/ripetap"
@@ -73,7 +74,7 @@ pub fn render_about_modal(app &FolioApp, raster $&plat.SwRaster, fonts $&rend.Fo
     // 44px Header with single top-left 22x22 close box
     raster.fill_rect(r.x + 1, r.y + ABOUT_HDR_H - 1, r.w - 2, 1, th.border_rgb)
     cl_hov := core.rect_contains(r.x + 11, r.y + 11, 22, 22, app.hover_x, app.hover_y)
-    draw_modal_close_box(raster, th, r.x + 11, r.y + 11, 5, cl_hov)
+    draw_modal_close_box_ex(raster, th, r.x + 11, r.y + 11, 5, cl_hov, app.wc_touch.is_touch_mode())
     htitle := ab_lbl(app, "关于 归藏 · Folio", "About Folio")
     _ := fonts.draw_ui_text_cy(raster, r.x + 44, r.y, ABOUT_HDR_H, 13.5, th.fg_rgb, 255, true, &htitle, r.x + 40, r.y, r.x + r.w - 16, r.y + ABOUT_HDR_H)
 
@@ -173,7 +174,7 @@ pub fn render_sponsor_modal(a &FolioApp, raster $&plat.SwRaster, fonts $&rend.Fo
 pub fn handle_about_or_sponsor_click(a $&FolioApp, mx int, my int) bool {
     if a.modal != MODAL_ABOUT && a.modal != MODAL_SPONSOR { << false }
     r := about_modal_rect(a)
-    if !core.rect_contains(r.x, r.y, r.w, r.h, mx, my) || core.rect_contains(r.x + 11, r.y + 11, 22, 22, mx, my) {
+    if !core.rect_contains(r.x, r.y, r.w, r.h, mx, my) || widgets.modal_close_hit_ex(r.x + 11, r.y + 11, mx, my, a.wc_touch.is_touch_mode()) {
         a.modal = MODAL_NONE
         a.needs_full_redraw = true
         << true

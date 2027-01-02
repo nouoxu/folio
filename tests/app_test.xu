@@ -3,6 +3,7 @@
 core #folio/core
 fi18n #folio/i18n
 plat #folio/platform
+app #folio/app
 
 fn assert_eq_s(got string, want string, msg string) {
     if got != want {
@@ -47,6 +48,51 @@ fn main() int {
         <<< 1
     }
 
-    println("PASS: app_test (i18n invariants + 3-layer config cascade + shared assets)")
+    // 4. Touch popover protection on FolioApp top-left window controls
+    $fa := app.app_new(1120, 720, core.config_default(), ".", ":memory:")
+    fa.win_pol = plat.WindowControlPolicy{show_min: true, show_max: false, show_pin: true}
+    // Teleport tap (no hover dwell): opens popover, does NOT exit!
+    if !fa.handle_pointer_down(12, 12, 0) || fa.request_exit || !fa.wc_touch.is_popover_open() {
+        eprintln("FAIL: folio teleport tap should open touch popover without exiting")
+        <<< 1
+    }
+    if fa.handle_pointer_up(13, 13) && !fa.wc_touch.is_popover_open() {
+        eprintln("FAIL: short tap should keep folio popover open")
+        <<< 1
+    }
+    // Disabled slot (Max at TR) stays open and does not trigger max
+    _ := fa.handle_pointer_down(84, 30, 0)
+    if fa.request_toggle_max || !fa.wc_touch.is_popover_open() {
+        eprintln("FAIL: disabled Max tile inside folio popover should be ignored")
+        <<< 1
+    }
+    // Second tap on Pin (BR 48x48 tile inside popover) toggles window_pinned and closes
+    _ := fa.handle_pointer_down(84, 84, 0)
+    if !fa.window_pinned || fa.wc_touch.is_popover_open() {
+        eprintln("FAIL: second tap on Pin should toggle pin and close popover")
+        <<< 1
+    }
+    // Outside tap dismisses popover
+    _ := fa.handle_pointer_down(12, 12, 0)
+    _ := fa.handle_pointer_up(12, 12)
+    if !fa.wc_touch.is_popover_open() {
+        eprintln("FAIL: popover should reopen on tap")
+        <<< 1
+    }
+    _ := fa.handle_pointer_down(400, 300, 0)
+    if fa.wc_touch.is_popover_open() {
+        eprintln("FAIL: outside tap should dismiss popover")
+        <<< 1
+    }
+    // Press-drag-release onto Close (TL 48x48 tile -> wait move down-right >= 12px to Min at BL)
+    _ := fa.handle_pointer_down(12, 12, 0)
+    _ := fa.handle_pointer_move(30, 84, 1)
+    _ := fa.handle_pointer_up(30, 84)
+    if !fa.request_minimize || fa.wc_touch.is_popover_open() {
+        eprintln("FAIL: press-drag-release onto Min should request_minimize and close popover")
+        <<< 1
+    }
+
+    println("PASS: app_test (i18n invariants + 3-layer config cascade + shared assets + touch popover)")
     << 0
 }

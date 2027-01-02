@@ -21,6 +21,7 @@ pub struct FolioConfig {
     pub favorites_custom bool
     pub default_editor string
     pub default_terminal string
+    pub input_mode string
 }
 
 pub fn default_ignore_dirs() []string {
@@ -43,7 +44,8 @@ pub fn config_default() FolioConfig {
         favorites: []string{},
         favorites_custom: false,
         default_editor: "forge",
-        default_terminal: "prompt"
+        default_terminal: "prompt",
+        input_mode: "auto"
     }
 }
 
@@ -111,6 +113,10 @@ pub fn apply_system_config_xun(cfg $&FolioConfig, raw &string) {
             cfg.default_editor = v
         } else if k == "default_terminal" && v.len > 0 {
             cfg.default_terminal = v
+        } else if k == "input_mode" {
+            if vl == "auto" || vl == "mouse" || vl == "touch" {
+                cfg.input_mode = vl
+            }
         }
     }
 }

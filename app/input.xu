@@ -4,6 +4,7 @@ core #folio/core
 plat #folio/platform
 #strings
 #time
+#ui/widgets
 
 pub fn (a $&FolioApp) tick() bool {
     $dirty := a.poll_background_events()
@@ -23,6 +24,18 @@ pub fn (a $&FolioApp) handle_pointer_move(mx int, my int, buttons int) bool {
     prev_hy := a.hover_y
     a.hover_x = mx
     a.hover_y = my
+    $wc_x0 := 0
+    $wc_y0 := 0
+    $wc_x1 := 0
+    $wc_y1 := 0
+    plat.win_ctrl_cluster_bounds(&a.win_pol, 0, 0, $&wc_x0, $&wc_y0, $&wc_x1, $&wc_y1)
+    wc_pol := widgets.WindowControlPolicy{show_min: a.win_pol.show_min, show_max: a.win_pol.show_max, show_pin: a.win_pol.show_pin}
+    wc_now := i64(time.now() / 1000000)
+    wc_dirty := a.wc_touch.on_move(&wc_pol, wc_x0, wc_y0, mx, my, wc_now, false)
+    if wc_dirty || a.wc_touch.is_popover_open() {
+        a.needs_full_redraw = true
+        if a.wc_touch.dragging { << true }
+    }
     if a.ext_drop_hover {
         a.update_drag_target(mx, my)
         a.needs_full_redraw = true
@@ -80,9 +93,30 @@ pub fn (a $&FolioApp) handle_pointer_move(mx int, my int, buttons int) bool {
     << false
 }
 
+pub fn (a $&FolioApp) exec_win_ctrl_btn(wc int) {
+    if wc == plat.WIN_BTN_CLOSE {
+        a.request_exit = true
+    } else if wc == plat.WIN_BTN_MIN {
+        a.request_minimize = true
+    } else if wc == plat.WIN_BTN_MAX {
+        a.request_toggle_max = true
+    } else if wc == plat.WIN_BTN_PIN {
+        a.window_pinned = !a.window_pinned
+        a.request_toggle_pin = true
+        a.sync_win_ctrl_screen()
+    }
+}
+
 pub fn (a $&FolioApp) handle_pointer_up(mx int, my int) bool {
     a.hover_x = mx
     a.hover_y = my
+    wc_pol := widgets.WindowControlPolicy{show_min: a.win_pol.show_min, show_max: a.win_pol.show_max, show_pin: a.win_pol.show_pin}
+    $wc_btn := widgets.WIN_BTN_NONE
+    if a.wc_touch.on_up(&wc_pol, mx, my, i64(time.now() / 1000000), $&wc_btn) {
+        if wc_btn >= 0 { a.exec_win_ctrl_btn(wc_btn) }
+        a.needs_full_redraw = true
+        << true
+    }
     a.drag_tab_idx = -1
     if a.drag_active {
         << a.finish_drag_drop(mx, my, a.drag_mods)
@@ -262,27 +296,22 @@ pub fn (a $&FolioApp) handle_pointer_down(mx int, my int, mods int) bool {
 
     lay := compute_layout(a)
 
+    // 2.5 Top-left window controls touch popover & 120ms anti-teleport dwell guard
+    $wc_x0 := 0
+    $wc_y0 := 0
+    $wc_x1 := 0
+    $wc_y1 := 0
+    plat.win_ctrl_cluster_bounds(&a.win_pol, 0, 0, $&wc_x0, $&wc_y0, $&wc_x1, $&wc_y1)
+    wc_pol := widgets.WindowControlPolicy{show_min: a.win_pol.show_min, show_max: a.win_pol.show_max, show_pin: a.win_pol.show_pin}
+    $wc_btn := widgets.WIN_BTN_NONE
+    if a.wc_touch.on_down(&wc_pol, wc_x0, wc_y0, mx, my, i64(time.now() / 1000000), false, $&wc_btn) {
+        if wc_btn >= 0 { a.exec_win_ctrl_btn(wc_btn) }
+        a.needs_full_redraw = true
+        << true
+    }
+
     // 3. Titlebar
     if my < lay.titlebar.h {
-        wc := plat.win_ctrl_hit(&a.win_pol, mx, my, core.TITLEBAR_H)
-        if wc == plat.WIN_BTN_CLOSE {
-            a.request_exit = true
-            << true
-        }
-        if wc == plat.WIN_BTN_MIN {
-            a.request_minimize = true
-            << true
-        }
-        if wc == plat.WIN_BTN_MAX {
-            a.request_toggle_max = true
-            << true
-        }
-        if wc == plat.WIN_BTN_PIN {
-            a.window_pinned = !a.window_pinned
-            a.request_toggle_pin = true
-            a.sync_win_ctrl_screen()
-            << true
-        }
 
         // Minimalist right actions: Inspector, Theme, and About ALWAYS at the very top-right corner!
         abt_x := a.width - 38
